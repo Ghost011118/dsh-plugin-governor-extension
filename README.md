@@ -1,5 +1,7 @@
 # DSH Plugin Governor Extension
 
+English | [中文](README.zh.md)
+
 为 DeepSeek Harness 提供插件统一治理：白名单、用户维护的 P0–P3 优先级、已识别冲突的自动裁决，以及由外部守护器执行的安全试运行与自动回滚。
 
 ![插件管理页面](plugin-management.png)
@@ -31,6 +33,8 @@
 - `patches/`：按依赖顺序导出的三个 DSH 补丁。
 - `autostart/dsh-web-launcher.ps1`：外部守护、受控重启和回滚脚本。
 - `plugin-management.png`：真实插件管理页面预览。
+
+中文规则说明见[插件治理指南](docs/plugin-governor.zh.md)。
 
 ## 来源与许可
 
