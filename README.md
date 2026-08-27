@@ -17,6 +17,25 @@ English | [中文](README.zh.md)
 
 ## 安装
 
+### 标准 Bundle（无需改源码）
+
+```powershell
+dsh plugin --profile web add github:Ghost011118/dsh-plugin-governor-extension
+```
+
+这会安装 `plugin-governor-runtime`，可在 Profile 的 `cordis.patch.yml` 中配置运行时工具调用规则：
+
+```yaml
+- id: plugin-governor-runtime
+  config:
+    runtimeGate:
+      deny: ["dangerous_tool"]
+      maxCallsPerTool: 20
+      maxConcurrentPerTool: 4
+```
+
+标准 Bundle 不会修改 DSH 源码；启动前插件准入、白名单和治理设置页仍在下面的补丁安装路径中，正在迁移为 Bundle 兼容实现。
+
 本扩展当前固定适配 DeepSeek Harness 提交 `b150a551b8d465e31e418e1b2eaf5e79bbb7d28e`。先取得对应 DSH 源码，然后在本仓库根目录运行：
 
 ```powershell

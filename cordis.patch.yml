@@ -1,0 +1,5 @@
+# Standard DSH bundle entry.  This adds only the self-contained runtime gate;
+# the patch-series installation continues to provide boot-time admission and UI.
+- insert:
+    - id: plugin-governor-runtime
+      name: dsh-plugin-governor-extension

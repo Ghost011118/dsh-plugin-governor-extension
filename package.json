@@ -1,0 +1,26 @@
+{
+  "name": "dsh-plugin-governor-extension",
+  "version": "0.1.0",
+  "description": "Runtime tool-call policy bundle for DeepSeek Harness; the full plugin-admission UI remains available through the companion patch series.",
+  "license": "MIT",
+  "type": "module",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh.md",
+    "autostart/"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh-plugin",
+    "plugin-governance",
+    "runtime-policy"
+  ]
+}
