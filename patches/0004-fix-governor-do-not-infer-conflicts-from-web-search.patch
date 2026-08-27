@@ -1,0 +1,109 @@
+From 9727f6513fd0589661883a83945994edcb4f824e Mon Sep 17 00:00:00 2001
+From: Lenovo <295635438@qq.com>
+Date: Thu, 27 Aug 2026 13:21:25 +0800
+Subject: [PATCH] fix(governor): do not infer conflicts from web search
+ providers
+
+---
+ apps/cli/src/profile-boot.ts            | 31 +++----------------------
+ apps/cli/tests/profile-governor.spec.ts | 24 ++-----------------
+ 2 files changed, 5 insertions(+), 50 deletions(-)
+
+diff --git a/apps/cli/src/profile-boot.ts b/apps/cli/src/profile-boot.ts
+index 258e75b..0ddb7ec 100644
+--- a/apps/cli/src/profile-boot.ts
++++ b/apps/cli/src/profile-boot.ts
+@@ -152,7 +152,6 @@ export function governedPatches(patches: readonly PatchOptions[], policy: Plugin
+   const allowed = new Set(requireKnown(effectivePolicy.allow, 'allow'))
+   const whitelist = new Set(requireKnown(effectivePolicy.whitelist, 'whitelist'))
+   const denied = new Set(requireKnown(effectivePolicy.deny, 'deny'))
+-  const priorities = new Map<string, 0 | 1 | 2 | 3>()
+   if (effectivePolicy.priorities !== undefined) {
+     if (typeof effectivePolicy.priorities !== 'object' || Array.isArray(effectivePolicy.priorities)) {
+       throw new Error('dsh: profile governor priorities must be an object')
+@@ -160,7 +159,6 @@ export function governedPatches(patches: readonly PatchOptions[], policy: Plugin
+     for (const [id, priority] of Object.entries(effectivePolicy.priorities)) {
+       if (!names.has(id)) throw new Error(`dsh: profile governor priorities references unknown entry ${JSON.stringify(id)}`)
+       if (!Number.isInteger(priority) || priority < 0 || priority > 3) throw new Error(`dsh: profile governor priority for ${JSON.stringify(id)} must be P0 through P3`)
+-      priorities.set(id, priority as 0 | 1 | 2 | 3)
+     }
+   }
+   for (const id of whitelist) {
+@@ -171,32 +169,9 @@ export function governedPatches(patches: readonly PatchOptions[], policy: Plugin
+     for (const id of names) if (!allowed.has(id)) disabled.add(id)
+   }
+   for (const id of whitelist) disabled.delete(id)
+-  // Only classify provider families with clear, package-level evidence. This
+-  // avoids guessing that unrelated third-party plugins conflict.
+-  const automaticGroups = new Map<string, string[]>()
+-  const automaticPriority = (row: EntryOptions | undefined): 0 | 1 | 2 | 3 => {
+-    const name = String(row?.name ?? '').toLowerCase()
+-    if (name.includes('plugin-inventory') || name.includes('governor')) return 0
+-    if (name.includes('loader') || name.includes('dsh-base') || name.includes('web-app')) return 1
+-    if (name.includes('experimental') || name.includes('example')) return 3
+-    return 2
+-  }
+-  for (const [id, row] of rows) {
+-    const name = String(row.name ?? '').toLowerCase()
+-    if (!name.includes('web-search-')) continue
+-    const group = automaticGroups.get('web-search-provider') ?? []
+-    group.push(id); automaticGroups.set('web-search-provider', group)
+-  }
+-  for (const members of automaticGroups.values()) {
+-    const enabled = members.filter(id => whitelist.has(id) || (!disabled.has(id) && rows.get(id)?.disabled !== true))
+-    if (enabled.length < 2) continue
+-    enabled.sort((left, right) => {
+-      const leftRank = whitelist.has(left) ? -1 : priorities.get(left) ?? automaticPriority(rows.get(left))
+-      const rightRank = whitelist.has(right) ? -1 : priorities.get(right) ?? automaticPriority(rows.get(right))
+-      return leftRank - rightRank || left.localeCompare(right)
+-    })
+-    for (const id of enabled.slice(1)) disabled.add(id)
+-  }
++  // Priority is persisted as a user preference. It is intentionally not used
++  // to infer conflicts from plugin names: provider selection belongs to DSH
++  // and the model unless a future plugin declares an explicit conflict key.
+   for (const group of effectivePolicy.exclusive ?? []) {
+     const members = requireKnown(group, 'exclusive')
+     if (members.length < 2) throw new Error('dsh: profile governor exclusive groups must contain at least two entries')
+diff --git a/apps/cli/tests/profile-governor.spec.ts b/apps/cli/tests/profile-governor.spec.ts
+index 22cd576..b1d7a5d 100644
+--- a/apps/cli/tests/profile-governor.spec.ts
++++ b/apps/cli/tests/profile-governor.spec.ts
+@@ -39,32 +39,12 @@ describe('profile plugin governor', () => {
+       .toThrow('white-listed entry is also denied')
+   })
+ 
+-  it('automatically keeps one recognized web-search provider', () => {
++  it('does not infer a conflict merely because providers share a name family', () => {
+     const providers = [{ insert: [
+       { id: 'search-exa', name: '@deepseek-ai/dsh-web-search-exa' },
+       { id: 'search-perplexity', name: '@deepseek-ai/dsh-web-search-perplexity' },
+     ] }]
+     const effective = composeEntries([governedPatches(providers, {})])
+-    expect(effective.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['search-exa'])
+-  })
+-
+-  it('lets a white-listed recognized provider win automatic conflict routing', () => {
+-    const providers = [{ insert: [
+-      { id: 'search-exa', name: '@deepseek-ai/dsh-web-search-exa' },
+-      { id: 'search-perplexity', name: '@deepseek-ai/dsh-web-search-perplexity' },
+-    ] }]
+-    const effective = composeEntries([governedPatches(providers, { whitelist: ['search-perplexity'] })])
+-    expect(effective.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['search-perplexity'])
+-  })
+-
+-  it('uses the user-maintained priority table for automatic conflict routing', () => {
+-    const providers = [{ insert: [
+-      { id: 'search-exa', name: '@deepseek-ai/dsh-web-search-exa' },
+-      { id: 'search-perplexity', name: '@deepseek-ai/dsh-web-search-perplexity' },
+-    ] }]
+-    const effective = composeEntries([governedPatches(providers, {
+-      priorities: { 'search-exa': 3, 'search-perplexity': 0 },
+-    })])
+-    expect(effective.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['search-perplexity'])
++    expect(effective.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['search-exa', 'search-perplexity'])
+   })
+ })
+-- 
+2.39.1.windows.1
+
