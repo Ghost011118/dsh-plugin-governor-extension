@@ -1,0 +1,402 @@
+From a433de56747b11b63d603b2a1a2d4394ccd65105 Mon Sep 17 00:00:00 2001
+From: Lenovo <295635438@qq.com>
+Date: Thu, 27 Aug 2026 11:52:48 +0800
+Subject: [PATCH 1/3] feat(profile): govern plugin admission at boot
+
+---
+ apps/cli/src/profile-boot.ts            | 96 +++++++++++++++++++++++--
+ apps/cli/tests/profile-governor.spec.ts | 70 ++++++++++++++++++
+ packages/boot/app-boot/README.i18n.yaml |  4 +-
+ packages/boot/app-boot/README.md        |  2 +
+ packages/boot/app-boot/README.zh.md     |  2 +
+ packages/boot/app-boot/src/index.ts     |  4 ++
+ packages/boot/app-boot/src/profile.ts   | 76 +++++++++++++++++++-
+ 7 files changed, 247 insertions(+), 7 deletions(-)
+ create mode 100644 apps/cli/tests/profile-governor.spec.ts
+
+diff --git a/apps/cli/src/profile-boot.ts b/apps/cli/src/profile-boot.ts
+index 19c4abb..258e75b 100644
+--- a/apps/cli/src/profile-boot.ts
++++ b/apps/cli/src/profile-boot.ts
+@@ -26,8 +26,11 @@ import {
+   loadOverlayPatches,
+   loadProfile,
+   PROFILE_PATCH_FILENAME,
++  createProfileGovernorControl,
++  PROFILE_GOVERNOR_CONTROL,
+   watchUserPatches,
+   type Profile,
++  type PluginGovernorPolicy,
+ } from '@deepseek-ai/dsh-app-boot'
+ import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+ 
+@@ -128,6 +131,87 @@ function allPatches(composed: ComposedProfile): PatchOptions[] {
+   ]
+ }
+ 
++/** Apply the profile's final admission policy after every mutable patch layer. */
++export function governedPatches(patches: readonly PatchOptions[], policy: PluginGovernorPolicy | undefined): PatchOptions[] {
++  const effectivePolicy = policy ?? {}
++  const rows = new Map<string, EntryOptions>()
++  for (const row of composeEntries([[...patches]])) {
++    if (typeof row.id === 'string') rows.set(row.id, row)
++  }
++  const names = new Set(rows.keys())
++  const requireKnown = (values: readonly string[] | undefined, field: string): readonly string[] => {
++    if (values === undefined) return []
++    const unique = new Set<string>()
++    for (const value of values) {
++      if (typeof value !== 'string' || value === '') throw new Error(`dsh: profile governor ${field} entries must be non-empty strings`)
++      if (!names.has(value)) throw new Error(`dsh: profile governor ${field} references unknown entry ${JSON.stringify(value)}`)
++      unique.add(value)
++    }
++    return [...unique]
++  }
++  const allowed = new Set(requireKnown(effectivePolicy.allow, 'allow'))
++  const whitelist = new Set(requireKnown(effectivePolicy.whitelist, 'whitelist'))
++  const denied = new Set(requireKnown(effectivePolicy.deny, 'deny'))
++  const priorities = new Map<string, 0 | 1 | 2 | 3>()
++  if (effectivePolicy.priorities !== undefined) {
++    if (typeof effectivePolicy.priorities !== 'object' || Array.isArray(effectivePolicy.priorities)) {
++      throw new Error('dsh: profile governor priorities must be an object')
++    }
++    for (const [id, priority] of Object.entries(effectivePolicy.priorities)) {
++      if (!names.has(id)) throw new Error(`dsh: profile governor priorities references unknown entry ${JSON.stringify(id)}`)
++      if (!Number.isInteger(priority) || priority < 0 || priority > 3) throw new Error(`dsh: profile governor priority for ${JSON.stringify(id)} must be P0 through P3`)
++      priorities.set(id, priority as 0 | 1 | 2 | 3)
++    }
++  }
++  for (const id of whitelist) {
++    if (denied.has(id)) throw new Error(`dsh: profile governor white-listed entry is also denied: ${JSON.stringify(id)}`)
++  }
++  const disabled = new Set<string>(denied)
++  if (effectivePolicy.allow !== undefined) {
++    for (const id of names) if (!allowed.has(id)) disabled.add(id)
++  }
++  for (const id of whitelist) disabled.delete(id)
++  // Only classify provider families with clear, package-level evidence. This
++  // avoids guessing that unrelated third-party plugins conflict.
++  const automaticGroups = new Map<string, string[]>()
++  const automaticPriority = (row: EntryOptions | undefined): 0 | 1 | 2 | 3 => {
++    const name = String(row?.name ?? '').toLowerCase()
++    if (name.includes('plugin-inventory') || name.includes('governor')) return 0
++    if (name.includes('loader') || name.includes('dsh-base') || name.includes('web-app')) return 1
++    if (name.includes('experimental') || name.includes('example')) return 3
++    return 2
++  }
++  for (const [id, row] of rows) {
++    const name = String(row.name ?? '').toLowerCase()
++    if (!name.includes('web-search-')) continue
++    const group = automaticGroups.get('web-search-provider') ?? []
++    group.push(id); automaticGroups.set('web-search-provider', group)
++  }
++  for (const members of automaticGroups.values()) {
++    const enabled = members.filter(id => whitelist.has(id) || (!disabled.has(id) && rows.get(id)?.disabled !== true))
++    if (enabled.length < 2) continue
++    enabled.sort((left, right) => {
++      const leftRank = whitelist.has(left) ? -1 : priorities.get(left) ?? automaticPriority(rows.get(left))
++      const rightRank = whitelist.has(right) ? -1 : priorities.get(right) ?? automaticPriority(rows.get(right))
++      return leftRank - rightRank || left.localeCompare(right)
++    })
++    for (const id of enabled.slice(1)) disabled.add(id)
++  }
++  for (const group of effectivePolicy.exclusive ?? []) {
++    const members = requireKnown(group, 'exclusive')
++    if (members.length < 2) throw new Error('dsh: profile governor exclusive groups must contain at least two entries')
++    const enabled = members.filter(id => whitelist.has(id) || (!disabled.has(id) && rows.get(id)?.disabled !== true))
++    if (enabled.length > 1) {
++      throw new Error(`dsh: profile governor exclusive group has multiple enabled entries: ${enabled.map(id => JSON.stringify(id)).join(', ')}`)
++    }
++  }
++  return [
++    ...patches,
++    ...[...disabled].sort().map(id => ({ id, disabled: true })),
++    ...[...whitelist].sort().map(id => ({ id, disabled: false })),
++  ]
++}
++
+ /**
+  * Load `name` and compose its effective patch stack: bundle layers in
+  * `dsh.profile.bundles` order (the base bundle gates the shell stacks by
+@@ -167,7 +251,10 @@ function composeProfile(
+   }
+   const telemetryPatch = resolveTelemetryPatch(process.env.DSH_TELEMETRY_DISABLED, rows.has(TELEMETRY_ROW_ID))
+   if (telemetryPatch !== undefined) composedOverlays.push(telemetryPatch)
+-  return { profile, bundlePatches, homePatches, overlays: composedOverlays, rows }
++  const governed = governedPatches([...bundlePatches, ...profile.patches, ...homePatches, ...composedOverlays], profile.governor)
++  const governedRows = new Map<string, EntryOptions>()
++  for (const row of composeEntries([governed])) if (typeof row.id === 'string') governedRows.set(row.id, row)
++  return { profile, bundlePatches, homePatches, overlays: composedOverlays, rows: governedRows }
+ }
+ 
+ /** Options for {@link runProfile}. */
+@@ -237,16 +324,17 @@ export async function runProfile(options: RunProfileOptions): Promise<{ ctx: Con
+   // objects in place. Reusing one parsed patch object across applications
+   // would bake a user override into the bundle's in-memory insert row, so
+   // removing the override could never revert the row to the bundle default.
+-  const composeLive = (): PatchOptions[] => structuredClone([
++  const composeLive = (): PatchOptions[] => structuredClone(governedPatches([
+     ...composed.bundlePatches,
+     ...loadOptionalPatches(NAME, composed.profile.patchPath) ?? [],
+     ...loadOptionalPatches(NAME, homePatchPath()) ?? [],
+     ...composed.overlays,
+-  ])
++  ], composed.profile.governor))
+   // Cloned for the same insert-aliasing reason as composeLive: the boot
+   // application must not mutate the objects later reloads recompose from.
+-  const ctx = await boot(NAME, rootConfig, structuredClone(allPatches(composed)), (hostCtx) => {
++  const ctx = await boot(NAME, rootConfig, structuredClone(governedPatches(allPatches(composed), composed.profile.governor)), (hostCtx) => {
+     app.current = hostCtx
++    hostCtx.provide(PROFILE_GOVERNOR_CONTROL, createProfileGovernorControl(NAME, composed.profile.dir))
+     // Before any config-tree entry mounts, so plugins resolve all launch-time
+     // environment values from the same immutable provenance snapshot.
+     hostCtx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, options.environment)
+diff --git a/apps/cli/tests/profile-governor.spec.ts b/apps/cli/tests/profile-governor.spec.ts
+new file mode 100644
+index 0000000..22cd576
+--- /dev/null
++++ b/apps/cli/tests/profile-governor.spec.ts
+@@ -0,0 +1,70 @@
++import { describe, expect, it } from 'vitest'
++import { composeEntries } from '@deepseek-ai/dsh-app-boot'
++import { governedPatches } from '../src/profile-boot.ts'
++
++const rows = [{
++  insert: [
++    { id: 'safe', name: 'safe-plugin' },
++    { id: 'writer-a', name: 'writer-a' },
++    { id: 'writer-b', name: 'writer-b' },
++  ],
++}]
++
++describe('profile plugin governor', () => {
++  it('keeps only allowlisted entries enabled', () => {
++    const effective = composeEntries([governedPatches(rows, { allow: ['safe'] })])
++    expect(effective.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['safe'])
++  })
++
++  it('rejects a conflicting enabled group before boot', () => {
++    expect(() => governedPatches(rows, { exclusive: [['writer-a', 'writer-b']] }))
++      .toThrow('exclusive group has multiple enabled entries')
++  })
++
++  it('accepts an exclusive group after one member is denied', () => {
++    const effective = composeEntries([governedPatches(rows, {
++      deny: ['writer-b'],
++      exclusive: [['writer-a', 'writer-b']],
++    })])
++    expect(effective.find(row => row.id === 'writer-b')?.disabled).toBe(true)
++  })
++
++  it('keeps a white-listed entry enabled even when allowlisting another entry', () => {
++    const effective = composeEntries([governedPatches(rows, { allow: ['safe'], whitelist: ['writer-a'] })])
++    expect(effective.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['safe', 'writer-a'])
++  })
++
++  it('rejects a white-listed entry that is also denied', () => {
++    expect(() => governedPatches(rows, { whitelist: ['safe'], deny: ['safe'] }))
++      .toThrow('white-listed entry is also denied')
++  })
++
++  it('automatically keeps one recognized web-search provider', () => {
++    const providers = [{ insert: [
++      { id: 'search-exa', name: '@deepseek-ai/dsh-web-search-exa' },
++      { id: 'search-perplexity', name: '@deepseek-ai/dsh-web-search-perplexity' },
++    ] }]
++    const effective = composeEntries([governedPatches(providers, {})])
++    expect(effective.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['search-exa'])
++  })
++
++  it('lets a white-listed recognized provider win automatic conflict routing', () => {
++    const providers = [{ insert: [
++      { id: 'search-exa', name: '@deepseek-ai/dsh-web-search-exa' },
++      { id: 'search-perplexity', name: '@deepseek-ai/dsh-web-search-perplexity' },
++    ] }]
++    const effective = composeEntries([governedPatches(providers, { whitelist: ['search-perplexity'] })])
++    expect(effective.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['search-perplexity'])
++  })
++
++  it('uses the user-maintained priority table for automatic conflict routing', () => {
++    const providers = [{ insert: [
++      { id: 'search-exa', name: '@deepseek-ai/dsh-web-search-exa' },
++      { id: 'search-perplexity', name: '@deepseek-ai/dsh-web-search-perplexity' },
++    ] }]
++    const effective = composeEntries([governedPatches(providers, {
++      priorities: { 'search-exa': 3, 'search-perplexity': 0 },
++    })])
++    expect(effective.filter(row => row.disabled !== true).map(row => row.id)).toEqual(['search-perplexity'])
++  })
++})
+diff --git a/packages/boot/app-boot/README.i18n.yaml b/packages/boot/app-boot/README.i18n.yaml
+index dadd2e3..f34cab1 100644
+--- a/packages/boot/app-boot/README.i18n.yaml
++++ b/packages/boot/app-boot/README.i18n.yaml
+@@ -2,5 +2,5 @@
+ # side as of the last confirmed-consistent state. Both languages carry equal authority;
+ # after editing either side, bring the other along and re-record with:
+ #   pnpm run verify-translation-pairing --write packages/boot/app-boot/README.md
+-README.md: 80f8e8a694b32eb8a1499f75a56de852f7106643
+-README.zh.md: 57ac7fc68557384809b5e53f8201a819abc152de
++README.md: 809435045df54e7feb1e9a7f2627b16b5aae34cb
++README.zh.md: 110f1a9466fbbb3ba1084b0992edc1fee3c016e8
+diff --git a/packages/boot/app-boot/README.md b/packages/boot/app-boot/README.md
+index 80f8e8a..8094350 100644
+--- a/packages/boot/app-boot/README.md
++++ b/packages/boot/app-boot/README.md
+@@ -37,6 +37,8 @@ This package carries no loader hooks and no dev-mode surface. The [`dsh` app](..
+ 
+ A profile is a directory under `$DSH_HOME/profiles/<name>` (the Harness home resolves through [`resolveDshHome`](../../util/home-paths/README.md): `$DSH_HOME`, else `~/.dsh`) holding a `package.json` — out-of-tree plugin `dependencies` plus the profile manifest `dsh.profile` with its ordered `bundles` layer list — and the user's own `cordis.patch.yml`. A bundle is an npm package whose manifest declares `"dsh": { "bundle": { "patch": "./cordis.patch.yml" } }`; `loadProfile` resolves each `dsh.profile.bundles` name two-anchored (the dsh installation first, then the profile directory) and fails loud on a listed package without a bundle declaration. `composeEntries` applies patch layers over an empty entry list through the include's own `applyEntryPatches`, so composition, flag derivation, and config dumps cannot drift from what boots. `healProfilesModuleFallback` maintains the flat `$DSH_HOME/profiles/node_modules` directory — one symlink per package the installation's app and bundles depend on — so bare plugin names in any profile resolve through Node's ordinary parent-walk without pnpm managing in-box packages. `PROFILE_TEMPLATES` (`web`, `headless`) auto-initialize on first use; other names fail loud until `initProfile` creates them (the `dsh plugin` path). `loadProfile` normalizes an exact installation-owned bundle tuple to its shipped template while preserving every other manifest field; any extra, missing, or reordered entry makes the list user-owned and leaves it unchanged.
+ 
++`dsh.profile.governor` optionally governs Loader entry ids after every profile layer: `allow` admits only listed ids, `deny` disables listed ids, and each `exclusive` array permits at most one enabled id. Unknown ids and a conflicting enabled exclusive group fail before the Loader mounts entries. The same policy is reapplied when either user patch file hot-reloads, so a later patch cannot re-enable a denied or conflicting plugin.
++
+ User-level machine-local preferences also live in the Harness home:
+ 
+ - **`.env`** — the product CLI's ordinary environment layers: the invoking directory's file outranks the Harness-home file, and both sit below the inherited environment. `loadLayeredEnv` snapshots each value's source, rejects [bootstrap-only file variables](../../../.agents/notes/implemented/architecture/2026-08-04-configuration-source-ownership.md#decision) case-insensitively, and materializes accepted values into `process.env` for Loader expressions and third-party libraries. Managed credentials live separately in [`.credentials.yaml`](../../credentials/credentials-local/README.md); a credential left in either `.env` remains a lower-priority fallback.
+diff --git a/packages/boot/app-boot/README.zh.md b/packages/boot/app-boot/README.zh.md
+index 57ac7fc..110f1a9 100644
+--- a/packages/boot/app-boot/README.zh.md
++++ b/packages/boot/app-boot/README.zh.md
+@@ -37,6 +37,8 @@ Loader 并发挂载各个条目，因此当其他环节失败时，某个界面
+ 
+ profile 是位于 `$DSH_HOME/profiles/<name>` 下的目录（harness home 由 [`resolveDshHome`](../../util/home-paths/README.zh.md) 解析：先取 `$DSH_HOME`，否则取 `~/.dsh`），其中包含一个 `package.json`（树外插件 `dependencies`，加上 profile manifest `dsh.profile` 及其有序的 `bundles` 层列表）和用户自己的 `cordis.patch.yml`。组合包是在 manifest 中声明 `"dsh": { "bundle": { "patch": "./cordis.patch.yml" } }` 的 npm 包；`loadProfile` 以双锚点解析每个 `dsh.profile.bundles` 名称（先从 dsh 安装目录，再从 profile 目录），列出的包若没有组合包声明则明确报错。`composeEntries` 通过 include 自己的 `applyEntryPatches` 在空条目列表之上应用各 patch 层，因此组合、标志推导和配置 dump 绝不会与实际启动内容发生偏离。`healProfilesModuleFallback` 维护扁平的 `$DSH_HOME/profiles/node_modules` 目录（安装目录的应用与各组合包依赖的每个包对应一个符号链接），使任意 profile 中的裸插件名都能经 Node 常规的逐级向上查找解析，而无需由 pnpm 管理随安装内置的包。`PROFILE_TEMPLATES`（`web`、`headless`）在首次使用时自动初始化；其他名称在 `initProfile` 创建之前都会明确报错（即 `dsh plugin` 路径）。`loadProfile` 会将与安装自有组合包元组完全一致的列表规范化为随发行版交付的模板，同时保留 manifest 中其他所有字段；一旦条目有任何额外、缺失或重排，该列表就归用户所有并保持不变。
+ 
++`dsh.profile.governor` 可在所有 profile 层之后按 Loader entry id 实施治理：`allow` 只允许列出的 id，`deny` 禁用列出的 id，每个 `exclusive` 数组最多允许一个启用 id。未知 id 或互斥组中存在多个启用 id 会在 Loader 挂载条目前明确失败。任一用户 patch 文件热重载时都会重新应用同一策略，因此后续 patch 不能重新启用被拒绝或冲突的插件。
++
+ 用户级的机器本地偏好同样位于 harness home 中：
+ 
+ - **`.env`**：产品 CLI 的普通环境层；调用目录的文件优先于 harness home 的文件，两者都低于继承环境。`loadLayeredEnv` 记录每个值的来源，按不区分大小写的方式拒绝 [bootstrap-only 文件变量](../../../.agents/notes/implemented/architecture/2026-08-04-configuration-source-ownership.zh.md#decision)，并把其余值物化进 `process.env`，供 Loader 表达式和第三方库使用。受管凭据另存于 [`.credentials.yaml`](../../credentials/credentials-local/README.zh.md)；留在任一 `.env` 中的凭据仍是低优先级后备值。
+diff --git a/packages/boot/app-boot/src/index.ts b/packages/boot/app-boot/src/index.ts
+index f67c375..b7cb167 100644
+--- a/packages/boot/app-boot/src/index.ts
++++ b/packages/boot/app-boot/src/index.ts
+@@ -44,6 +44,10 @@ export {
+   type DshBundleManifest,
+   type DshManifestSection,
+   type DshProfileManifest,
++  createProfileGovernorControl,
++  PROFILE_GOVERNOR_CONTROL,
++  type ProfileGovernorControl,
++  type PluginGovernorPolicy,
+   type Profile,
+   type ProfileLayer,
+   type ProfileManifest,
+diff --git a/packages/boot/app-boot/src/profile.ts b/packages/boot/app-boot/src/profile.ts
+index 8f982be..bac22b3 100644
+--- a/packages/boot/app-boot/src/profile.ts
++++ b/packages/boot/app-boot/src/profile.ts
+@@ -27,6 +27,7 @@ import {
+   existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync,
+ } from 'node:fs'
+ import { basename, dirname, join } from 'node:path'
++import { randomUUID } from 'node:crypto'
+ import type { EntryOptions } from '@deepseek-ai/cordis-plugin-loader'
+ import { applyEntryPatches, type PatchOptions } from '@deepseek-ai/cordis-plugin-include'
+ import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
+@@ -48,8 +49,41 @@ export interface DshBundleManifest {
+ export interface DshProfileManifest {
+   /** Ordered bundle layer list (package names). */
+   bundles?: string[]
++  /** Optional boot-time admission policy for Loader entry ids. */
++  governor?: PluginGovernorPolicy
+ }
+ 
++/** Declarative profile policy for selecting compatible Loader entries. */
++export interface PluginGovernorPolicy {
++  /** When present, only these entry ids may start. */
++  allow?: string[]
++  /** Entry ids in the White List, enabled even when allow or deny would exclude them. */
++  whitelist?: string[]
++  /** Entry ids that must remain disabled even when another layer enables them. */
++  deny?: string[]
++  /** User-maintained conflict priority by Loader entry id. Lower values win. */
++  priorities?: Record<string, 0 | 1 | 2 | 3>
++  /** Entry-id sets of which at most one member may be enabled. */
++  exclusive?: string[][]
++}
++
++/** Runtime bridge that lets a trusted Host settings surface edit one Profile's policy. */
++export interface ProfileGovernorControl {
++  /** Read the latest policy from the Profile manifest. */
++  read(): PluginGovernorPolicy | undefined
++  /** Persist a complete policy, or clear the policy when omitted. */
++  write(policy: PluginGovernorPolicy | undefined): void
++  /** Persist a recoverable candidate for an external supervisor to apply. */
++  stage(policy: PluginGovernorPolicy | undefined): string
++  history(): readonly unknown[]
++  restorePrevious(): string
++}
++
++/** Context service name for the Profile-owned governor control bridge. */
++export const PROFILE_GOVERNOR_CONTROL = 'profileGovernorControl'
++export const PROFILE_GOVERNOR_TRANSACTION_FILENAME = '.dsh-plugin-governor-transaction.json'
++export const PROFILE_GOVERNOR_HISTORY_FILENAME = '.dsh-plugin-governor-history.jsonl'
++
+ /**
+  * The profile-launcher slice of the `dsh`-owned package.json section. A
+  * manifest may declare both roles; other consumers own additional keys.
+@@ -93,6 +127,8 @@ export interface Profile {
+   patchPath: string
+   /** The profile's own patches; empty when the file is absent. */
+   patches: PatchOptions[]
++  /** Profile-owned admission policy applied after every mutable patch layer. */
++  governor?: PluginGovernorPolicy
+ }
+ 
+ /**
+@@ -285,6 +321,43 @@ export function writeProfileManifest(dir: string, manifest: ProfileManifest): vo
+   writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest, undefined, 2) + '\n')
+ }
+ 
++/**
++ * Bind a narrow, Profile-local read/write control for a trusted in-process
++ * settings surface. It deliberately does not mount, dispose, or restart any
++ * Loader entry; the persisted policy is admitted by the next governed boot.
++ */
++export function createProfileGovernorControl(binName: string, dir: string): ProfileGovernorControl {
++  const persist = (governor: PluginGovernorPolicy | undefined): ProfileManifest => {
++    const manifest = readProfileManifest(binName, dir)
++    const dsh = { ...manifest.dsh }; const profile = { ...dsh.profile }
++    if (governor === undefined) delete profile.governor; else profile.governor = governor
++    if (Object.keys(profile).length === 0) delete dsh.profile; else dsh.profile = profile
++    if (Object.keys(dsh).length === 0) delete manifest.dsh; else manifest.dsh = dsh
++    writeProfileManifest(dir, manifest); return manifest
++  }
++  return {
++    read: () => readProfileManifest(binName, dir).dsh?.profile?.governor,
++    write: (governor) => { persist(governor) },
++    stage: (governor) => {
++      const previous = readProfileManifest(binName, dir).dsh?.profile?.governor
++      const id = randomUUID(); persist(governor)
++      writeFileSync(join(dir, PROFILE_GOVERNOR_TRANSACTION_FILENAME), JSON.stringify({ id, previous, next: governor, requestedAt: new Date().toISOString() }) + '\n')
++      return id
++    },
++    history: () => {
++      const path = join(dir, PROFILE_GOVERNOR_HISTORY_FILENAME)
++      if (!existsSync(path)) return []
++      return readFileSync(path, 'utf8').split('\n').filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)] } catch { return [] } })
++    },
++    restorePrevious: () => {
++      const items = readFileSync(join(dir, PROFILE_GOVERNOR_HISTORY_FILENAME), 'utf8').split('\n').filter(Boolean).flatMap((line) => { try { return [JSON.parse(line) as { result?: string; previous?: PluginGovernorPolicy }] } catch { return [] } })
++      const last = [...items].reverse().find(item => item.result === 'applied')
++      if (last === undefined) throw new Error(`${binName}: no previously applied governor policy to restore`)
++      return (createProfileGovernorControl(binName, dir)).stage(last.previous)
++    },
++  }
++}
++
+ /** Return whether two bundle lists have the same values in the same order. */
+ function sameBundles(left: readonly string[], right: readonly string[]): boolean {
+   return left.length === right.length && left.every((value, index) => value === right[index])
+@@ -399,7 +472,8 @@ export function loadProfile(
+   const patches = options.userLayer !== false && existsSync(patchPath)
+     ? loadOverlayPatches(binName, patchPath)
+     : []
+-  return { name, dir, layers, patchPath, patches }
++  const governor = manifest.dsh?.profile?.governor
++  return { name, dir, layers, patchPath, patches, ...governor === undefined ? {} : { governor } }
+ }
+ 
+ /**
+-- 
+2.39.1.windows.1
+

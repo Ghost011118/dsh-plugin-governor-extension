@@ -1,0 +1,499 @@
+From 18e63f99cf70c26974fddb95f5b05aaa1929d9ff Mon Sep 17 00:00:00 2001
+From: Lenovo <295635438@qq.com>
+Date: Thu, 27 Aug 2026 11:56:06 +0800
+Subject: [PATCH 3/3] feat(settings): add governed plugin management
+
+---
+ .../README.i18n.yaml                          |   4 +-
+ .../ui-settings-plugin-inventory/README.md    |   6 +-
+ .../ui-settings-plugin-inventory/README.zh.md |   6 +-
+ .../PluginGovernorSettingsTab.module.css      |  24 ++++
+ .../src/client/PluginGovernorSettingsTab.tsx  | 106 ++++++++++++++++++
+ .../src/client/index.ts                       |  26 +++++
+ .../src/client/locales.ts                     |  44 ++++++++
+ .../tests/browser-plugin.client.spec.tsx      | 105 ++++++++++++++++-
+ 8 files changed, 309 insertions(+), 12 deletions(-)
+ create mode 100644 packages/client/ui-settings-plugin-inventory/src/client/PluginGovernorSettingsTab.module.css
+ create mode 100644 packages/client/ui-settings-plugin-inventory/src/client/PluginGovernorSettingsTab.tsx
+
+diff --git a/packages/client/ui-settings-plugin-inventory/README.i18n.yaml b/packages/client/ui-settings-plugin-inventory/README.i18n.yaml
+index bafed39..d40d679 100644
+--- a/packages/client/ui-settings-plugin-inventory/README.i18n.yaml
++++ b/packages/client/ui-settings-plugin-inventory/README.i18n.yaml
+@@ -2,5 +2,5 @@
+ # side as of the last confirmed-consistent state. Both languages carry equal authority;
+ # after editing either side, bring the other along and re-record with:
+ #   pnpm run verify-translation-pairing --write packages/client/ui-settings-plugin-inventory/README.md
+-README.md: d3410d1387b4a51a0ecaeee4ec9f80913157d453
+-README.zh.md: 192a462cbbadf265236897790721fc5b6f546aac
++README.md: 2d01167498fee19339be7bb06cd334234806af91
++README.zh.md: c75f52999fbd90228c80115f7854c598bc65358c
+diff --git a/packages/client/ui-settings-plugin-inventory/README.md b/packages/client/ui-settings-plugin-inventory/README.md
+index d3410d1..2d01167 100644
+--- a/packages/client/ui-settings-plugin-inventory/README.md
++++ b/packages/client/ui-settings-plugin-inventory/README.md
+@@ -2,9 +2,9 @@
+ 
+ English | [中文](README.zh.md)
+ 
+-Read-only **Plugin list** tab for Web Settings. The browser plugin registers one localized `settings.plugins.tab` contribution with id `all`; the Plugins section owns the navigation entry and tab chrome. It performs no Remote read during plugin activation. Selecting the tab for the first time mounts it and lazily calls `ctx.remote.pluginInventory.list()` through [`api-remotes`](../../api/remotes/README.md).
++Web Settings contributions for the Plugins section: the read-only **Plugin list** tab (`all`) and the **Plugin management** tab (`manage`). The Plugins section owns the navigation entry and tab chrome. Plugin activation performs no Remote read. Selecting a tab for the first time mounts it and lazily calls the corresponding `ctx.remote.pluginInventory` method through [`api-remotes`](../../api/remotes/README.md).
+ 
+-The tab renders a searchable two-column catalog of compact disclosure cards. Each collapsed card uses the short module name as its title and a small effective-enablement tag; enabled entries also show a colored root-fiber status dot. Expanding one card reveals its Loader-tree entry id without a redundant field label, followed by the effective configuration and, for enabled entries, Cordis status. Disabled entries omit the redundant unmounted runtime state. The entry id remains the React key, disclosure identity, detail value, and an additional search target; it is never classified by string shape. Loading, empty, no-match, and generic failure states stay local to the mounted component, and a failed read can be retried without exposing transport details. The registration uses `ctx.slots.inject()`, so it follows late tab declaration, redeclaration, locale changes, and teardown without importing the section owner.
++The list tab renders a searchable two-column catalog of compact disclosure cards. Each collapsed card uses the short module name as its title and a small effective-enablement tag; enabled entries also show a colored root-fiber status dot. Expanding one card reveals its Loader-tree entry id without a redundant field label, followed by the effective configuration and, for enabled entries, Cordis status. Disabled entries omit the redundant unmounted runtime state. The entry id remains the React key, disclosure identity, detail value, and an additional search target; it is never classified by string shape. The management tab reads the Profile admission policy, lets the operator toggle individual current entries, and keeps comma-separated exclusive groups under an advanced disclosure. **Trial and apply** stages the policy; its latest completed supervised trial is shown, and **Restore previous version** stages the policy preceding the latest successful trial. The page never changes the live Loader tree. Loading and generic failure states stay local to the mounted component. The registration uses `ctx.slots.inject()`, so it follows late tab declaration, redeclaration, locale changes, and teardown without importing the section owner.
+ 
+ ## Model Experience
+ 
+@@ -17,4 +17,4 @@ None; this package neither assembles nor sends a provider request.
+ ## Known Limitations and Deferred Work
+ 
+ - **One snapshot per Settings mount or retry** — the tab does not subscribe to Loader changes or automatically refetch after reconnect; switching tabs preserves the current snapshot, while reopening Settings obtains a new one.
+-- **Read-only Loader view** — local search does not add provenance, current-browser activation diagnosis, grouping by source, or plugin mutation controls.
++- **No live Loader operation** — management stages Profile admission rules only. Restart, health checking, confirmation, and rollback require a separately configured supervisor; it does not provide source provenance, browser-side activation diagnosis, source grouping, or direct runtime plugin mutation.
+diff --git a/packages/client/ui-settings-plugin-inventory/README.zh.md b/packages/client/ui-settings-plugin-inventory/README.zh.md
+index 192a462..c75f529 100644
+--- a/packages/client/ui-settings-plugin-inventory/README.zh.md
++++ b/packages/client/ui-settings-plugin-inventory/README.zh.md
+@@ -2,9 +2,9 @@
+ 
+ [English](README.md) | 中文
+ 
+-Web 设置中的只读**插件列表**标签页。浏览器插件注册一个 id 为 `all` 的本地化 `settings.plugins.tab` 贡献；“插件”分区拥有导航入口与标签栏。插件激活期间不会读取 Remote；首次选择该标签页时才挂载组件，并通过 [`api-remotes`](../../api/remotes/README.zh.md) 懒调用 `ctx.remote.pluginInventory.list()`。
++Web 设置“插件”分区的两个贡献：只读的**插件列表**标签页（`all`）和**插件管理**标签页（`manage`）。“插件”分区拥有导航入口与标签栏。插件激活期间不会读取 Remote；首次选择标签页时才挂载组件，并通过 [`api-remotes`](../../api/remotes/README.zh.md) 懒调用相应的 `ctx.remote.pluginInventory` 方法。
+ 
+-该标签页以可搜索的双列紧凑折叠卡片展示清单。每张收起的卡片使用模块短名称作为标题，以小标签表示有效启停状态；已启用的条目还会以彩色圆点表示根 fiber 状态。展开卡片后会直接展示 Loader 树条目 id，不附加重复的字段标题，并列出有效配置状态；已启用的条目还会列出 Cordis 状态，已停用的条目则省略重复的“未挂载”运行状态。条目 id 仍作为 React key、展开标识、详情值与额外的搜索目标；代码不按字符串形状对它分类。加载、空结果、无匹配结果与通用失败状态只属于已挂载组件；读取失败后可以重试，且不会暴露传输细节。注册使用 `ctx.slots.inject()`，因此能跟随标签 slot 的延迟声明、重新声明、本地化变化与 teardown，而无需 import 分区拥有方。
++插件列表以可搜索的双列紧凑折叠卡片展示清单。每张收起的卡片使用模块短名称作为标题，以小标签表示有效启停状态；已启用的条目还会以彩色圆点表示根 fiber 状态。展开卡片后会直接展示 Loader 树条目 id，不附加重复的字段标题，并列出有效配置状态；已启用的条目还会列出 Cordis 状态，已停用的条目则省略重复的“未挂载”运行状态。条目 id 仍作为 React key、展开标识、详情值与额外的搜索目标；代码不按字符串形状对它分类。插件管理页读取 Profile 准入策略，可切换单个当前条目，并把以逗号分隔的互斥组收在高级折叠项内。**试运行并应用**会暂存策略；页面展示最近一次已完成的受控试运行，**恢复上一版并试运行**会暂存最近一次成功试运行之前的策略。页面绝不改变正在运行的 Loader 树。加载与通用失败状态只属于已挂载组件。注册使用 `ctx.slots.inject()`，因此能跟随标签 slot 的延迟声明、重新声明、本地化变化与 teardown，而无需 import 分区拥有方。
+ 
+ ## 模型体验
+ 
+@@ -17,4 +17,4 @@ Web 设置中的只读**插件列表**标签页。浏览器插件注册一个 id
+ ## 已知限制与暂缓事项
+ 
+ - **每次 Settings 挂载或重试只读取一份快照** —— 标签页不订阅 Loader 变化，也不会在重连后自动重新读取；切换标签页会保留当前快照，重新打开 Settings 则会取得新快照。
+-- **只读 Loader 视图** —— 本地搜索不会额外引入来源、按来源分组、当前浏览器激活诊断或插件修改控件。
++- **没有运行中 Loader 操作** —— 插件管理只暂存 Profile 准入规则。重启、健康检查、确认与回滚需要另行配置守护器；它不提供来源信息、浏览器侧激活诊断、按来源分组或直接运行中插件修改。
+diff --git a/packages/client/ui-settings-plugin-inventory/src/client/PluginGovernorSettingsTab.module.css b/packages/client/ui-settings-plugin-inventory/src/client/PluginGovernorSettingsTab.module.css
+new file mode 100644
+index 0000000..ea2c80d
+--- /dev/null
++++ b/packages/client/ui-settings-plugin-inventory/src/client/PluginGovernorSettingsTab.module.css
+@@ -0,0 +1,24 @@
++.section { display: flex; flex-direction: column; gap: 14px; max-width: 760px; }
++.status, .hint, .restart { margin: 0; color: var(--dsw-alias-label-tertiary); font-size: 13px; line-height: 20px; }
++.entries { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
++.header strong { font-size: 15px; color: var(--dsw-alias-label-primary); }
++.listSection { display: flex; flex-direction: column; gap: 8px; }
++.listSection h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
++.entries li { display: flex; flex-direction: column; gap: 7px; padding: 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; }
++.pluginHead, .entries label { display:flex; justify-content:space-between; gap:10px; font-size: 13px; color: var(--dsw-alias-label-primary); }
++.pluginHead > span, .entries label span { display:flex; flex-direction:column; gap:4px; min-width: 0; }
++.entries .whitelist { padding-top: 7px; border-top: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
++.entries select { margin-left: 4px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 5px; padding: 1px 4px; background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; font-size: 12px; }
++.entries small { color:var(--dsw-alias-label-tertiary); }
++.entries code { overflow-wrap: anywhere; color: var(--dsw-alias-label-tertiary); font-size: 11px; }
++.entryDetails { display: flex; flex-direction: column; gap: 5px; }
++.entryDetails summary { cursor: pointer; color: var(--dsw-alias-label-tertiary); font-size: 12px; }
++.groups { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--dsw-alias-label-primary); }
++.groups textarea { min-height: 76px; resize: vertical; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; padding: 8px; background: var(--dsw-alias-bg-layer-1); color: inherit; font: inherit; }
++.advanced { border-top:1px solid var(--dsw-alias-border-l2); padding-top:12px; }
++.advanced summary { cursor:pointer; color:var(--dsw-alias-label-secondary); font-size:13px; }
++.advanced .groups { margin-top:10px; }
++.error { margin: 0; color: var(--dsw-alias-state-error-primary); }
++.section > button { align-self: flex-end; border: 0; border-radius: 7px; padding: 7px 14px; background: var(--dsw-alias-state-business-primary); color: white; font: inherit; cursor: pointer; }
++.section > button:disabled { opacity: .6; cursor: default; }
++@media (max-width: 680px) { .entries { grid-template-columns: minmax(0, 1fr); } }
+diff --git a/packages/client/ui-settings-plugin-inventory/src/client/PluginGovernorSettingsTab.tsx b/packages/client/ui-settings-plugin-inventory/src/client/PluginGovernorSettingsTab.tsx
+new file mode 100644
+index 0000000..034b970
+--- /dev/null
++++ b/packages/client/ui-settings-plugin-inventory/src/client/PluginGovernorSettingsTab.tsx
+@@ -0,0 +1,106 @@
++import { useEffect, useState, type ReactNode } from 'react'
++import type { PluginGovernorSnapshot, PluginGovernorRestoreReceipt, PluginGovernorTrial } from '@deepseek-ai/dsh-api-remotes/client'
++import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
++import css from './PluginGovernorSettingsTab.module.css'
++
++export interface PluginGovernorSettingsTabInjected {
++  governor: () => Promise<PluginGovernorSnapshot>
++  saveGovernor: (governor: PluginGovernorSnapshot['governor']) => Promise<PluginGovernorSnapshot>
++  governorHistory?: () => Promise<readonly PluginGovernorTrial[]>
++  restoreGovernor?: () => Promise<PluginGovernorRestoreReceipt>
++}
++
++export type PluginGovernorSettingsTabProps =
++  PropsRuntime<'settings.plugins.tab'>
++  & PropsLocale<'settings.pluginInventory'>
++  & InjectFace<PluginGovernorSettingsTabInjected>
++
++/** Privacy-preserving fallback shown before a user chooses an AI-generated description. */
++function localPluginSummary(moduleName: string): string {
++  const name = moduleName.replace(/^@[^/]+\//, '').replace(/^(?:cordis|dsh):/, '')
++  const words = name.toLowerCase()
++  if (words.includes('browser')) return '提供浏览器访问与网页操作能力'
++  if (words.includes('mcp')) return '连接并调用外部 MCP 工具服务'
++  if (words.includes('search')) return '提供搜索与信息检索能力'
++  if (words.includes('locale') || words.includes('i18n')) return '提供界面语言与本地化能力'
++  if (words.includes('plugin') || words.includes('loader')) return '负责插件加载与生命周期管理'
++  if (words.includes('memory')) return '提供会话记忆与上下文能力'
++  return `提供 ${name.slice(0, 16)} 相关功能`
++}
++
++export function PluginGovernorSettingsTab({
++  governor, saveGovernor, governorHistory, restoreGovernor, t,
++}: PluginGovernorSettingsTabProps): ReactNode {
++  const [snapshot, setSnapshot] = useState<PluginGovernorSnapshot>()
++  const [deny, setDeny] = useState<Set<string>>(new Set())
++  const [whitelist, setWhitelist] = useState<Set<string>>(new Set())
++  const [priorities, setPriorities] = useState<Map<string, 0 | 1 | 2 | 3>>(new Map())
++  const [exclusive, setExclusive] = useState('')
++  const [saving, setSaving] = useState(false)
++  const [failed, setFailed] = useState(false)
++  const [history, setHistory] = useState<readonly PluginGovernorTrial[]>([])
++
++  useEffect(() => {
++    let current = true
++    void governor().then((value) => {
++      if (!current) return
++      setSnapshot(value)
++      setDeny(new Set(value.governor?.deny ?? []))
++      setWhitelist(new Set(value.governor?.whitelist ?? []))
++      setPriorities(new Map(value.entries.map(entry => [entry.entryId as string, entry.priority])))
++      setExclusive((value.governor?.exclusive ?? []).map(group => group.join(', ')).join('\n'))
++    }, () => { if (current) setFailed(true) })
++    return () => { current = false }
++  }, [governor])
++  useEffect(() => { if (governorHistory !== undefined) void governorHistory().then(setHistory, () => {}) }, [governorHistory])
++
++  if (snapshot === undefined) return <p className={css.status}>{failed ? t('error') : t('loading')}</p>
++  const toggle = (id: string): void => setDeny((current) => {
++    const next = new Set(current)
++    if (next.has(id)) next.delete(id)
++    else next.add(id)
++    return next
++  })
++  const toggleWhitelist = (id: string): void => setWhitelist((current) => {
++    const next = new Set(current)
++    if (next.has(id)) next.delete(id)
++    else next.add(id)
++    return next
++  })
++  const setPriority = (id: string, value: string): void => setPriorities((current) => {
++    const next = new Map(current)
++    next.set(id, Number(value) as 0 | 1 | 2 | 3)
++    return next
++  })
++  const save = async (): Promise<void> => {
++    setSaving(true); setFailed(false)
++    try {
++      const groups = exclusive.split('\n').map(row => row.split(',').map(id => id.trim()).filter(Boolean)).filter(group => group.length > 0)
++      const value = await saveGovernor({
++        ...snapshot.governor?.allow === undefined ? {} : { allow: snapshot.governor.allow },
++        ...whitelist.size === 0 ? {} : { whitelist: [...whitelist] },
++        deny: [...deny].filter(id => !whitelist.has(id)),
++        priorities: Object.fromEntries(priorities),
++        ...groups.length === 0 ? {} : { exclusive: groups },
++      })
++      setSnapshot(value)
++    } catch { setFailed(true) } finally { setSaving(false) }
++  }
++  const whiteListedEntries = snapshot.entries.filter(entry => whitelist.has(entry.entryId))
++  const ordinaryEntries = snapshot.entries.filter(entry => !whitelist.has(entry.entryId))
++  const entryCard = (entry: PluginGovernorSnapshot['entries'][number], inWhitelist: boolean): ReactNode => <li key={entry.entryId}>
++    <div className={css.pluginHead}><span><strong>{localPluginSummary(entry.moduleName)}</strong><small>{inWhitelist ? t('whitelistTag') : deny.has(entry.entryId) ? t('disabledTag') : t('enabledTag')} · {t('priorityLabel')} <select aria-label={`${entry.moduleName} ${t('priorityLabel')}`} value={priorities.get(entry.entryId) ?? entry.priority} onChange={event => setPriority(entry.entryId, event.target.value)}><option value="0">P0</option><option value="1">P1</option><option value="2">P2</option><option value="3">P3</option></select></small></span>{inWhitelist ? null : <input aria-label={entry.moduleName} type="checkbox" checked={!deny.has(entry.entryId)} onChange={() => toggle(entry.entryId)} />}</div>
++    <label className={css.whitelist}><span>{inWhitelist ? t('removeWhitelist') : t('whitelistLabel')}<small>{t('whitelistHint')}</small></span><input aria-label={`${entry.moduleName} ${inWhitelist ? t('removeWhitelist') : t('whitelistLabel')}`} type="checkbox" checked={inWhitelist} onChange={() => toggleWhitelist(entry.entryId)} /></label>
++    <details className={css.entryDetails}><summary>{t('advanced')}</summary><code>{t('advancedId')}: {entry.entryId}</code><code>{t('moduleName')}: {entry.moduleName}</code></details>
++  </li>
++  return <div className={css.section}>
++    <header className={css.header}><strong>{t('governorTitle')}</strong><p className={css.hint}>{t('governorHint')}</p></header>
++    {whiteListedEntries.length > 0 ? <section className={css.listSection}><h2>{t('whitelistSection')}</h2><ul className={css.entries}>{whiteListedEntries.map(entry => entryCard(entry, true))}</ul></section> : null}
++    <section className={css.listSection}><h2>{t('ordinarySection')}</h2><ul className={css.entries}>{ordinaryEntries.map(entry => entryCard(entry, false))}</ul></section>
++    {failed ? <p role="alert" className={css.error}>{t('saveFailed')}</p> : null}
++    <p className={css.restart}>{t('restartRequired')}</p>
++    {history.length > 0 ? <p className={css.restart}>{t('lastTrial')}: {history.at(-1)?.result ?? t('unknown')}</p> : null}
++    {history.length > 0 && restoreGovernor !== undefined ? <button type="button" disabled={saving} onClick={() => { setSaving(true); setFailed(false); void restoreGovernor().catch(() => setFailed(true)).finally(() => setSaving(false)) }}>{t('restorePrevious')}</button> : null}
++    <button type="button" disabled={saving} onClick={() => { void save() }}>{t(saving ? 'saving' : 'trialApply')}</button>
++  </div>
++}
+diff --git a/packages/client/ui-settings-plugin-inventory/src/client/index.ts b/packages/client/ui-settings-plugin-inventory/src/client/index.ts
+index ccfd8bd..7bbfaa7 100644
+--- a/packages/client/ui-settings-plugin-inventory/src/client/index.ts
++++ b/packages/client/ui-settings-plugin-inventory/src/client/index.ts
+@@ -4,9 +4,11 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
+ import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
+ import { PluginInventorySettingsTab, type PluginInventorySettingsTabInjected } from './PluginInventorySettingsTab.tsx'
++import { PluginGovernorSettingsTab, type PluginGovernorSettingsTabInjected } from './PluginGovernorSettingsTab.tsx'
+ import { en, zh, type PluginInventoryLocaleKey } from './locales.ts'
+ 
+ export type { PluginInventorySettingsTabInjected, PluginInventorySettingsTabProps } from './PluginInventorySettingsTab.tsx'
++export type { PluginGovernorSettingsTabInjected, PluginGovernorSettingsTabProps } from './PluginGovernorSettingsTab.tsx'
+ export type { PluginInventoryLocaleKey } from './locales.ts'
+ 
+ declare module '@deepseek-ai/dsh-client-ui-slots' {
+@@ -35,6 +37,26 @@ export function apply(ctx: ClientContext): void {
+     return result.value
+   }
+   const injected = (): PluginInventorySettingsTabInjected => ({ list })
++  const governor: PluginGovernorSettingsTabInjected['governor'] = async () => {
++    const result = await ctx.remote.pluginInventory.governor()
++    if (!result.ok) throw new Error(`pluginInventory.governor failed: ${result.error.code}: ${result.error.message}`)
++    return result.value
++  }
++  const saveGovernor: PluginGovernorSettingsTabInjected['saveGovernor'] = async (policy) => {
++    const result = await ctx.remote.pluginInventory.saveGovernor({ governor: policy })
++    if (!result.ok) throw new Error(`pluginInventory.saveGovernor failed: ${result.error.code}: ${result.error.message}`)
++    return result.value
++  }
++  const governorHistory: PluginGovernorSettingsTabInjected['governorHistory'] = async () => {
++    const result = await ctx.remote.pluginInventory.governorHistory()
++    if (!result.ok) throw new Error(`pluginInventory.governorHistory failed: ${result.error.code}: ${result.error.message}`)
++    return result.value
++  }
++  const restoreGovernor: PluginGovernorSettingsTabInjected['restoreGovernor'] = async () => {
++    const result = await ctx.remote.pluginInventory.restoreGovernor()
++    if (!result.ok) throw new Error(`pluginInventory.restoreGovernor failed: ${result.error.code}: ${result.error.message}`)
++    return result.value
++  }
+ 
+   ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
+     name: 'settings.plugins.tab',
+@@ -44,4 +66,8 @@ export function apply(ctx: ClientContext): void {
+     locale: NS,
+     inject: injected,
+   }, PluginInventorySettingsTab))
++  ctx.slots.inject('settings.plugins.tab', () => ctx.slots.register({
++    name: 'settings.plugins.tab', id: 'manage', order: 20, label: () => t('governorTab'), locale: NS,
++    inject: () => ({ governor, saveGovernor, governorHistory, restoreGovernor }),
++  }, PluginGovernorSettingsTab))
+ }
+diff --git a/packages/client/ui-settings-plugin-inventory/src/client/locales.ts b/packages/client/ui-settings-plugin-inventory/src/client/locales.ts
+index 8669370..1e2e0ed 100644
+--- a/packages/client/ui-settings-plugin-inventory/src/client/locales.ts
++++ b/packages/client/ui-settings-plugin-inventory/src/client/locales.ts
+@@ -12,6 +12,12 @@ export const zh = {
+   emptySearch: '没有匹配的插件。',
+   enabledTag: '已启用',
+   disabledTag: '已停用',
++  whitelistTag: '白名单',
++  whitelistLabel: '加入白名单',
++  removeWhitelist: '移出白名单',
++  whitelistHint: '优先于普通开关与允许列表',
++  whitelistSection: '白名单',
++  ordinarySection: '其他插件',
+   configuration: '配置状态',
+   cordis: 'Cordis 状态',
+   unobserved: '未挂载',
+@@ -20,6 +26,22 @@ export const zh = {
+   active: '已挂载',
+   failed: '挂载失败',
+   unloading: '卸载中',
++  governorTab: '插件管理',
++  governorTitle: '插件启用管理',
++  governorHint: '选择下次启动要加载的插件。新规则会自动检查，异常时恢复上个可用版本。',
++  priorityLabel: '冲突优先级',
++  priorityHint: 'P0 最高，P3 最低。仅在系统识别出同类冲突时用于裁决；白名单始终优先。',
++  restartRequired: '保存后会自动重启并观察 30 秒；异常会自动恢复上个可用版本。',
++  saveGovernor: '保存治理规则',
++  trialApply: '保存并安全应用',
++  advanced: '高级设置',
++  advancedId: '插件标识',
++  moduleName: '模块名称',
++  saving: '保存中…',
++  saveFailed: '保存失败，请检查规则后重试。',
++  lastTrial: '最近一次应用',
++  unknown: '未知',
++  restorePrevious: '恢复到上个可用版本',
+ } satisfies Record<string, string>
+ 
+ /** Plugin inventory locale key union. */
+@@ -37,6 +59,12 @@ export const en = {
+   emptySearch: 'No matching plugins.',
+   enabledTag: 'Enabled',
+   disabledTag: 'Disabled',
++  whitelistTag: 'White List',
++  whitelistLabel: 'Add to White List',
++  removeWhitelist: 'Remove from White List',
++  whitelistHint: 'Overrides ordinary switches and allow lists',
++  whitelistSection: 'White List',
++  ordinarySection: 'Other plugins',
+   configuration: 'Configuration',
+   cordis: 'Cordis status',
+   unobserved: 'Not mounted',
+@@ -45,4 +73,20 @@ export const en = {
+   active: 'Mounted',
+   failed: 'Mount failed',
+   unloading: 'Unloading',
++  governorTab: 'Plugin management',
++  governorTitle: 'Plugin activation',
++  governorHint: 'Choose plugins for the next start. New rules are checked automatically and restore the last working version if they fail.',
++  priorityLabel: 'Conflict priority',
++  priorityHint: 'P0 is highest and P3 lowest. Used only for recognized competing plugins; the White List always wins.',
++  restartRequired: 'Saving restarts the app and observes it for 30 seconds; failures restore the last working version.',
++  saveGovernor: 'Save governance rules',
++  trialApply: 'Save and apply safely',
++  advanced: 'Advanced settings',
++  advancedId: 'Plugin ID',
++  moduleName: 'Module name',
++  saving: 'Saving…',
++  saveFailed: 'Save failed. Check the rules and try again.',
++  lastTrial: 'Latest application',
++  unknown: 'Unknown',
++  restorePrevious: 'Restore last working version',
+ } satisfies Record<PluginInventoryLocaleKey, string>
+diff --git a/packages/client/ui-settings-plugin-inventory/tests/browser-plugin.client.spec.tsx b/packages/client/ui-settings-plugin-inventory/tests/browser-plugin.client.spec.tsx
+index b955db8..7bf5271 100644
+--- a/packages/client/ui-settings-plugin-inventory/tests/browser-plugin.client.spec.tsx
++++ b/packages/client/ui-settings-plugin-inventory/tests/browser-plugin.client.spec.tsx
+@@ -1,12 +1,13 @@
+ // @vitest-environment jsdom
+ import { Context, Service } from '@deepseek-ai/cordis'
+ import { afterEach, describe, expect, it, vi } from 'vitest'
+-import { cleanup } from '@testing-library/react'
++import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
+ import { SlotRegistry } from '@deepseek-ai/dsh-client-runtime/client'
+ import { resolveSlotLabel } from '@deepseek-ai/dsh-client-ui-slots'
+ import { usePinnedBrowserLanguages } from '@deepseek-ai/dsh-client-test-runtime'
+ import { apply, inject, NS } from '../src/client/index.ts'
++import { PluginGovernorSettingsTab, type PluginGovernorSettingsTabProps } from '../src/client/PluginGovernorSettingsTab.tsx'
+ import { PluginInventorySettingsTab } from '../src/client/PluginInventorySettingsTab.tsx'
+ import type { PluginInventorySettingsTabInjected } from '../src/client/PluginInventorySettingsTab.tsx'
+ 
+@@ -18,6 +19,27 @@ type ListResult =
+   | { readonly ok: true; readonly value: typeof EMPTY }
+   | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } }
+ 
++const managementMessages: Partial<Record<string, string>> = {
++  loading: '加载中', error: '读取失败', governorHint: '管理规则', exclusiveGroups: '互斥组',
++  exclusivePlaceholder: 'id-a, id-b', restartRequired: '下次受控重启生效', saveGovernor: '保存',
++  saving: '保存中', saveFailed: '保存失败',
++  trialApply: '保存', governorTitle: '插件启用管理', advanced: '高级冲突规则', advancedId: '插件标识',
++  enabledTag: '已启用', disabledTag: '已停用', lastTrial: '最近试运行', unknown: '未知', restorePrevious: '恢复上一版并试运行',
++  whitelistSection: '白名单', ordinarySection: '其他插件', whitelistLabel: '加入白名单', removeWhitelist: '移出白名单', whitelistHint: '优先规则', whitelistTag: '白名单',
++  priorityLabel: '冲突优先级', priorityHint: '优先级说明',
++}
++
++function managementProps(
++  governor: PluginGovernorSettingsTabProps['governor'],
++  saveGovernor: PluginGovernorSettingsTabProps['saveGovernor'],
++): PluginGovernorSettingsTabProps {
++  return {
++    governor,
++    saveGovernor,
++    t: key => managementMessages[key] ?? key,
++  } as PluginGovernorSettingsTabProps
++}
++
+ async function bench() {
+   const ctx = new Context()
+   await ctx.plugin(SlotRegistry).await()
+@@ -31,8 +53,10 @@ async function bench() {
+   new RemoteService(ctx)
+   const list = vi.fn<() => Promise<ListResult>>()
+     .mockResolvedValue({ ok: true, value: EMPTY })
+-  ctx.provide('remote.pluginInventory', { list })
+-  return { ctx, slots: ctx.get('slots') as SlotRegistry, locale, list }
++  const governor = vi.fn().mockResolvedValue({ ok: true, value: { governor: null, entries: [], restartRequired: true } })
++  const saveGovernor = vi.fn().mockResolvedValue({ ok: true, value: { governor: null, entries: [], restartRequired: true } })
++  ctx.provide('remote.pluginInventory', { list, governor, saveGovernor })
++  return { ctx, slots: ctx.get('slots') as SlotRegistry, locale, list, governor, saveGovernor }
+ }
+ 
+ function declare(slots: SlotRegistry): () => void {
+@@ -64,6 +88,10 @@ describe('ui-settings-plugin-inventory browser plugin', () => {
+     expect(b.list).toHaveBeenCalledOnce()
+     b.list.mockResolvedValueOnce({ ok: false, error: { code: 'REMOTE_ERROR', message: 'unavailable' } })
+     await expect(injected.list()).rejects.toThrow('pluginInventory.list failed: REMOTE_ERROR: unavailable')
++    const manage = b.slots.entries('settings.plugins.tab')[1]!
++    expect(manage.component).toBe(PluginGovernorSettingsTab)
++    expect(resolveSlotLabel(manage.options.label)).toBe('插件管理')
++    expect(b.governor).not.toHaveBeenCalled()
+     await b.ctx.fiber.dispose()
+   })
+ 
+@@ -74,7 +102,7 @@ describe('ui-settings-plugin-inventory browser plugin', () => {
+     expect(b.slots.entries('settings.plugins.tab')).toHaveLength(0)
+ 
+     const stop = declare(b.slots)
+-    await vi.waitFor(() => { expect(b.slots.entries('settings.plugins.tab')).toHaveLength(1) })
++    await vi.waitFor(() => { expect(b.slots.entries('settings.plugins.tab')).toHaveLength(2) })
+     b.locale.setLocale('en')
+     expect(resolveSlotLabel(b.slots.entries('settings.plugins.tab')[0]!.options.label)).toBe('Plugin list')
+ 
+@@ -90,4 +118,73 @@ describe('ui-settings-plugin-inventory browser plugin', () => {
+     expect(() => b.locale.register(NS, 'zh', {})).not.toThrow()
+     await b.ctx.fiber.dispose()
+   })
++
++  it('loads, edits, and saves Profile admission rules through the management tab', async () => {
++    const governor = vi.fn().mockResolvedValue({
++      governor: { allow: ['first', 'second'], priorities: { first: 2, second: 2 } },
++      entries: [
++        { entryId: 'first', moduleName: 'cordis:first', priority: 2, enabled: true, fiberPhase: 'active' },
++        { entryId: 'second', moduleName: 'cordis:second', priority: 2, enabled: true, fiberPhase: 'active' },
++      ],
++      restartRequired: true,
++    })
++    const saveGovernor = vi.fn().mockResolvedValue({
++      governor: { allow: ['first', 'second'], deny: ['first'], priorities: { first: 2, second: 2 } },
++      entries: [],
++      restartRequired: true,
++    })
++    render(<PluginGovernorSettingsTab {...managementProps(governor, saveGovernor)} />)
++
++    await screen.findByText('提供 first 相关功能')
++    fireEvent.click(screen.getAllByRole('checkbox')[0]!)
++    fireEvent.click(screen.getByRole('button', { name: '保存' }))
++    await vi.waitFor(() => {
++      expect(saveGovernor).toHaveBeenCalledWith({
++        allow: ['first', 'second'], deny: ['first'], priorities: { first: 2, second: 2 },
++      })
++    })
++    expect(screen.getByText('下次受控重启生效')).toBeTruthy()
++  })
++
++  it('shows a save error without hiding the active rules', async () => {
++    render(<PluginGovernorSettingsTab {...managementProps(
++      () => Promise.resolve({ governor: null, entries: [], restartRequired: true }),
++      () => Promise.reject(new Error('unavailable')),
++    )} />)
++    await screen.findByText('管理规则')
++    fireEvent.click(screen.getByRole('button', { name: '保存' }))
++    expect((await screen.findByRole('alert')).textContent).toContain('保存失败')
++  })
++
++  it('keeps a white-listed plugin out of the ordinary deny list', async () => {
++    const governor = vi.fn().mockResolvedValue({
++      governor: null,
++      entries: [{ entryId: 'first', moduleName: 'cordis:first', priority: 2, enabled: true, fiberPhase: 'active' }],
++      restartRequired: true,
++    })
++    const saveGovernor = vi.fn().mockResolvedValue({ governor: { whitelist: ['first'], priorities: { first: 2 } }, entries: [], restartRequired: true })
++    render(<PluginGovernorSettingsTab {...managementProps(governor, saveGovernor)} />)
++
++    await screen.findByText('提供 first 相关功能')
++    fireEvent.click(screen.getAllByRole('checkbox')[1]!)
++    expect(screen.getByRole('heading', { name: '白名单' })).toBeTruthy()
++    expect(screen.getByRole('heading', { name: '其他插件' })).toBeTruthy()
++    fireEvent.click(screen.getByRole('button', { name: '保存' }))
++    await vi.waitFor(() => expect(saveGovernor).toHaveBeenCalledWith({ deny: [], whitelist: ['first'], priorities: { first: 2 } }))
++  })
++
++  it('saves a user-selected conflict priority', async () => {
++    const governor = vi.fn().mockResolvedValue({
++      governor: null,
++      entries: [{ entryId: 'search', moduleName: 'cordis:web-search', priority: 2, enabled: true, fiberPhase: 'active' }],
++      restartRequired: true,
++    })
++    const saveGovernor = vi.fn().mockResolvedValue({ governor: null, entries: [], restartRequired: true })
++    render(<PluginGovernorSettingsTab {...managementProps(governor, saveGovernor)} />)
++
++    await screen.findByText('提供搜索与信息检索能力')
++    fireEvent.change(screen.getByRole('combobox', { name: 'cordis:web-search 冲突优先级' }), { target: { value: '0' } })
++    fireEvent.click(screen.getByRole('button', { name: '保存' }))
++    await vi.waitFor(() => expect(saveGovernor).toHaveBeenCalledWith({ deny: [], priorities: { search: 0 } }))
++  })
+ })
+-- 
+2.39.1.windows.1
+

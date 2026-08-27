@@ -1,0 +1,456 @@
+From 9428fda56f843e944566c1cc89fd3474b8eabfa4 Mon Sep 17 00:00:00 2001
+From: Lenovo <295635438@qq.com>
+Date: Thu, 27 Aug 2026 11:54:46 +0800
+Subject: [PATCH 2/3] feat(plugin-inventory): expose governor control APIs
+
+---
+ packages/api/remotes/src/client/index.ts      |   2 +-
+ .../host/plugin-inventory/README.i18n.yaml    |   4 +-
+ packages/host/plugin-inventory/README.md      |   8 +-
+ packages/host/plugin-inventory/README.zh.md   |   8 +-
+ packages/host/plugin-inventory/src/index.ts   | 159 +++++++++++++++++-
+ packages/host/plugin-inventory/src/types.ts   |  41 +++++
+ .../plugin-inventory/tests/inventory.spec.ts  |  44 ++++-
+ 7 files changed, 252 insertions(+), 14 deletions(-)
+
+diff --git a/packages/api/remotes/src/client/index.ts b/packages/api/remotes/src/client/index.ts
+index 6a5164f..84828a7 100644
+--- a/packages/api/remotes/src/client/index.ts
++++ b/packages/api/remotes/src/client/index.ts
+@@ -11,7 +11,7 @@ import sessionReferencesRemote from '@deepseek-ai/dsh-session-reference/remote'
+ import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
+ 
+ export type { TypertClientRemote as ClientRemote } from '@deepseek-ai/dsh-typert-protocol'
+-export type { PluginInventorySnapshot } from '@deepseek-ai/dsh-host-plugin-inventory/types'
++export type { PluginGovernorRestoreReceipt, PluginGovernorSnapshot, PluginGovernorTrial, PluginInventorySnapshot } from '@deepseek-ai/dsh-host-plugin-inventory/types'
+ export type {} from '@deepseek-ai/dsh-commands/remote'
+ export type {} from '@deepseek-ai/dsh-file-reference/remote'
+ export type {} from '@deepseek-ai/dsh-goal/remote'
+diff --git a/packages/host/plugin-inventory/README.i18n.yaml b/packages/host/plugin-inventory/README.i18n.yaml
+index 254ffab..63117d2 100644
+--- a/packages/host/plugin-inventory/README.i18n.yaml
++++ b/packages/host/plugin-inventory/README.i18n.yaml
+@@ -2,5 +2,5 @@
+ # side as of the last confirmed-consistent state. Both languages carry equal authority;
+ # after editing either side, bring the other along and re-record with:
+ #   pnpm run verify-translation-pairing --write packages/host/plugin-inventory/README.md
+-README.md: a91c02df5e7a57db89c9a63af6c4355573b843da
+-README.zh.md: 786dfa8261c25bb838f6b8df88ae388bf78d764c
++README.md: 5547db0978b755bbcb0757994cd0bd7ef010b0e8
++README.zh.md: f50953e9d2cbc506d687b42010b279c883b6858b
+diff --git a/packages/host/plugin-inventory/README.md b/packages/host/plugin-inventory/README.md
+index a91c02d..5547db0 100644
+--- a/packages/host/plugin-inventory/README.md
++++ b/packages/host/plugin-inventory/README.md
+@@ -2,10 +2,12 @@
+ 
+ English | [中文](README.zh.md)
+ 
+-Read-only Host projection of the current Cordis Loader tree. `PluginInventoryGateway` registers the `pluginInventory` service and publishes one generated direct Remote, `pluginInventory/list`. Every call reads `ctx.loader.entries()` directly, skips structural group rows, and returns the remaining entries in Loader order with only their Loader entry id, module specifier, effective enablement, and current root Fiber phase.
++Host projection of the current Cordis Loader tree and its Profile-owned admission policy. `PluginInventoryGateway` registers the `pluginInventory` service and publishes generated direct Remotes: `pluginInventory/list`, `pluginInventory/governor`, `pluginInventory/saveGovernor`, `pluginInventory/governorHistory`, and `pluginInventory/restoreGovernor`. Every inventory call reads `ctx.loader.entries()` directly, skips structural group rows, and returns the remaining entries in Loader order with only their Loader entry id, module specifier, effective enablement, and current root Fiber phase.
+ 
+ The phase is `pending`, `loading`, `active`, `failed`, or `unloading`; it is `null` when the entry has no live root Fiber. The snapshot is intentionally point-in-time: Loader remains the sole lifecycle authority, while this package owns no cache, history, provenance model, event stream, or mutation path. Its public payload types live under `./types`, and Typert generates the Host and Client Remote artifacts exposed by `./typert` and `./remote`.
+ 
++`governor` exposes the current Profile policy and the entry ids it may reference. `saveGovernor` validates every id, rejects malformed arrays and one-member exclusive groups, then stages the complete policy as a recoverable transaction. It never mutates the live Loader tree: every save reports `restartRequired: true`, so an external supervisor may restart, health-check, and either confirm or roll back the candidate. `governorHistory` exposes only validated completed trial metadata; `restoreGovernor` stages the policy before the last successful trial.
++
+ The service is Remote-only and deliberately declares no same-process Cordis `Context` merge. Client packages consume it through the explicit [`api-remotes`](../../api/remotes/README.md) assembly rather than importing the Host implementation.
+ 
+ ## Model Experience
+@@ -18,5 +20,5 @@ None; this package never assembles model input.
+ 
+ ## Known Limitations and Deferred Work
+ 
+-- **Point-in-time state only** — the result contains no durable failure history or subscription; a missing root Fiber is reported as `null`, regardless of why no live root exists.
+-- **No provenance or mutation** — the service does not identify which bundle, profile, or override introduced an entry, and it cannot enable, disable, add, or remove plugins.
++- **Point-in-time Loader state only** — the result contains no Loader event subscription; a missing root Fiber is reported as `null`, regardless of why no live root exists. Trial history is limited to terminal results written by the configured supervisor.
++- **No live Loader mutation** — the service does not enable, disable, add, remove, start, stop, or reload plugins. It only persists Profile admission rules for a supervised restart.
+diff --git a/packages/host/plugin-inventory/README.zh.md b/packages/host/plugin-inventory/README.zh.md
+index 786dfa8..f50953e 100644
+--- a/packages/host/plugin-inventory/README.zh.md
++++ b/packages/host/plugin-inventory/README.zh.md
+@@ -2,10 +2,12 @@
+ 
+ [English](README.md) | 中文
+ 
+-当前 Cordis Loader 树的只读 Host 投影。`PluginInventoryGateway` 注册 `pluginInventory` 服务，并发布一个由 Typert 生成的直接 Remote：`pluginInventory/list`。每次调用都直接读取 `ctx.loader.entries()`，跳过结构性的 group 行，再按 Loader 顺序返回其余条目，并且只包含 Loader 条目 id、模块标识、有效启用状态与当前根 Fiber 阶段。
++当前 Cordis Loader 树及其 Profile 所有的准入策略的 Host 投影。`PluginInventoryGateway` 注册 `pluginInventory` 服务，并发布由 Typert 生成的直接 Remote：`pluginInventory/list`、`pluginInventory/governor`、`pluginInventory/saveGovernor`、`pluginInventory/governorHistory` 和 `pluginInventory/restoreGovernor`。每次清单调用都直接读取 `ctx.loader.entries()`，跳过结构性的 group 行，再按 Loader 顺序返回其余条目，并且只包含 Loader 条目 id、模块标识、有效启用状态与当前根 Fiber 阶段。
+ 
+ 阶段为 `pending`、`loading`、`active`、`failed` 或 `unloading`；条目没有存活的根 Fiber 时则为 `null`。该快照刻意只表示调用当下：Loader 仍是唯一的生命周期权威，本包不拥有缓存、历史、来源模型、事件流或修改路径。公开 payload 类型位于 `./types`，Typert 生成由 `./typert` 与 `./remote` 导出的 Host 和 Client Remote 产物。
+ 
++`governor` 返回当前 Profile 策略及其可引用的条目 id；`saveGovernor` 校验全部 id，拒绝格式错误的数组与只有一个成员的互斥组，然后把完整策略暂存为可恢复事务。它绝不修改正在运行的 Loader 树：每次保存都返回 `restartRequired: true`，外部守护器可以重启并健康检查候选，随后确认或回滚。`governorHistory` 只返回已校验的已完成试运行元数据；`restoreGovernor` 会暂存最近一次成功试运行之前的策略。
++
+ 该服务仅供 Remote 使用，刻意不声明同进程 Cordis `Context` merge。Client 包通过显式的 [`api-remotes`](../../api/remotes/README.zh.md) 组合消费它，而不导入 Host 实现。
+ 
+ ## 模型体验
+@@ -18,5 +20,5 @@
+ 
+ ## 已知限制与暂缓事项
+ 
+-- **仅表示调用当下** —— 结果不包含持久的失败历史或订阅；只要不存在存活的根 Fiber，就会报告 `null`，而不区分其原因。
+-- **无来源与修改能力** —— 服务不识别条目由哪个 bundle、profile 或 override 引入，也不能启用、停用、添加或移除插件。
++- **Loader 状态仅表示调用当下** —— 结果不包含 Loader 事件订阅；只要不存在存活的根 Fiber，就会报告 `null`，而不区分其原因。试运行历史只包含已配置守护器写入的终态结果。
++- **不修改运行中的 Loader** —— 服务不会启用、停用、添加、移除、启动、停止或重载插件；它只为后续受控重启持久化 Profile 准入规则。
+diff --git a/packages/host/plugin-inventory/src/index.ts b/packages/host/plugin-inventory/src/index.ts
+index ff5394c..de59b82 100644
+--- a/packages/host/plugin-inventory/src/index.ts
++++ b/packages/host/plugin-inventory/src/index.ts
+@@ -8,17 +8,53 @@ import type {} from 'zod'
+ import type {
+   PluginEntryId,
+   PluginFiberPhase,
++  PluginGovernorPolicyView,
++  PluginGovernorRestoreReceipt,
++  PluginGovernorSaveRequest,
++  PluginGovernorSnapshot,
++  PluginGovernorTrial,
+   PluginInventoryEntry,
+   PluginInventorySnapshot,
+ } from './types.ts'
+ 
+ export type * from './types.ts'
+ 
++interface ProfileGovernorControl {
++  read(): PluginGovernorPolicy | undefined
++  write(policy: PluginGovernorPolicy | undefined): void
++  stage(policy: PluginGovernorPolicy | undefined): string
++  history(): readonly unknown[]
++  restorePrevious(): string
++}
++
++interface PluginGovernorPolicy {
++  allow?: string[]
++  whitelist?: string[]
++  deny?: string[]
++  priorities?: Record<string, 0 | 1 | 2 | 3>
++  exclusive?: string[][]
++}
++
++declare module '@deepseek-ai/cordis' {
++  interface Context {
++    profileGovernorControl: ProfileGovernorControl
++  }
++}
++
+ /** Brand an existing Loader-tree entry id at the owning boundary. */
+ function pluginEntryId(value: string): PluginEntryId {
+   return value as PluginEntryId
+ }
+ 
++/** Conservative automatic classification. Unknown plugins stay P2 and never gain a conflict group. */
++function classifyPlugin(name: string): { readonly priority: 0 | 1 | 2 | 3 } {
++  const normalized = name.toLowerCase()
++  if (normalized.includes('plugin-inventory') || normalized.includes('governor')) return { priority: 0 }
++  if (normalized.includes('loader') || normalized.includes('dsh-base') || normalized.includes('web-app')) return { priority: 1 }
++  if (normalized.includes('experimental') || normalized.includes('example')) return { priority: 3 }
++  return { priority: 2 }
++}
++
+ /** Runtime mirror: FiberState is a cross-package const enum. */
+ const FIBER_STATE = {
+   PENDING: 0 as FiberState.PENDING,
+@@ -41,7 +77,7 @@ const FIBER_PHASE = {
+ 
+ /** Remote-only service exposing the Loader's current non-group entry state. */
+ export class PluginInventoryGateway extends TypertRemoteService {
+-  static inject = ['loader']
++  static inject = ['loader', 'profileGovernorControl']
+ 
+   constructor(ctx: Context) {
+     super(ctx, 'pluginInventory')
+@@ -61,12 +97,133 @@ export class PluginInventoryGateway extends TypertRemoteService {
+       entries.push({
+         entryId: pluginEntryId(entry.id),
+         moduleName: entry.options.name,
++        priority: this.ctx.profileGovernorControl.read()?.priorities?.[entry.id] ?? classifyPlugin(entry.options.name).priority,
+         enabled: !entry.disabled,
+         fiberPhase: entry.fiber === undefined ? null : FIBER_PHASE[entry.fiber.state],
+       })
+     }
+     return { entries }
+   }
++
++  /** Return the Profile policy and the current ids it is allowed to reference. */
++  @Remote('governor')
++  governor(): PluginGovernorSnapshot {
++    return {
++      governor: snapshotGovernor(this.ctx.profileGovernorControl.read()),
++      entries: this.list().entries,
++      restartRequired: true,
++    }
++  }
++
++  /** Validate and persist a whole Profile policy without changing the live tree. */
++  @Remote('saveGovernor')
++  saveGovernor(request: PluginGovernorSaveRequest): PluginGovernorSnapshot {
++    const entries = this.list().entries
++    const governor = request.governor === null
++      ? undefined
++      : validateGovernor(request.governor, new Set(entries.map(entry => entry.entryId as string)))
++    if (governor !== undefined) validateExclusiveEligibility(governor, entries)
++    this.ctx.profileGovernorControl.stage(governor)
++    return { governor: snapshotGovernor(governor), entries, restartRequired: true }
++  }
++
++  /** Recent supervised trial outcomes, newest last. */
++  @Remote('governorHistory')
++  governorHistory(): readonly PluginGovernorTrial[] {
++    return this.ctx.profileGovernorControl.history().flatMap((item): PluginGovernorTrial[] => {
++      if (typeof item !== 'object' || item === null) return []
++      const record = item as Record<string, unknown>
++      if (typeof record.id !== 'string' || typeof record.requestedAt !== 'string' || typeof record.completedAt !== 'string'
++        || (record.result !== 'applied' && record.result !== 'rolled-back') || typeof record.reason !== 'string') return []
++      return [{
++        id: record.id, requestedAt: record.requestedAt, completedAt: record.completedAt,
++        result: record.result, reason: record.reason,
++      }]
++    })
++  }
++
++  /** Queue restoration of the last successfully applied policy. */
++  @Remote('restoreGovernor')
++  restoreGovernor(): PluginGovernorRestoreReceipt {
++    return { transactionId: this.ctx.profileGovernorControl.restorePrevious(), restartRequired: true }
++  }
++}
++
++/** Reject a policy that the governed boot would necessarily reject as conflicted. */
++function validateExclusiveEligibility(policy: PluginGovernorPolicy, entries: readonly PluginInventoryEntry[]): void {
++  const allowed = policy.allow === undefined ? undefined : new Set(policy.allow)
++  const whitelist = new Set(policy.whitelist)
++  const denied = new Set(policy.deny)
++  const enabled = new Set(entries.filter(entry => entry.enabled).map(entry => entry.entryId as string))
++  for (const group of policy.exclusive ?? []) {
++    const available = group.filter(id => whitelist.has(id)
++      || (enabled.has(id) && !denied.has(id) && (allowed === undefined || allowed.has(id))))
++    if (available.length > 1) {
++      throw new Error(`plugin governor exclusive group has multiple enabled entries: ${available.map(id => JSON.stringify(id)).join(', ')}`)
++    }
++  }
++}
++
++function snapshotGovernor(governor: PluginGovernorPolicy | undefined): PluginGovernorPolicyView | null {
++  if (governor === undefined) return null
++  return {
++    ...governor.allow === undefined ? {} : { allow: [...governor.allow] },
++    ...governor.whitelist === undefined ? {} : { whitelist: [...governor.whitelist] },
++    ...governor.deny === undefined ? {} : { deny: [...governor.deny] },
++    ...governor.priorities === undefined ? {} : { priorities: { ...governor.priorities } },
++    ...governor.exclusive === undefined ? {} : { exclusive: governor.exclusive.map(group => [...group]) },
++  }
++}
++
++function validateGovernor(input: PluginGovernorPolicyView, known: ReadonlySet<string>): PluginGovernorPolicy {
++  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
++    throw new Error('plugin governor must be an object')
++  }
++  const values = (value: unknown, field: string): string[] | undefined => {
++    if (value === undefined) return undefined
++    if (!Array.isArray(value)) throw new Error(`plugin governor ${field} must be an array`)
++    const result = new Set<string>()
++    for (const id of value) {
++      if (typeof id !== 'string' || id === '') throw new Error(`plugin governor ${field} entries must be non-empty strings`)
++      if (!known.has(id)) throw new Error(`plugin governor ${field} references unknown entry ${JSON.stringify(id)}`)
++      result.add(id)
++    }
++    return [...result]
++  }
++  const allow = values(input.allow, 'allow')
++  const whitelist = values(input.whitelist, 'whitelist')
++  const deny = values(input.deny, 'deny')
++  let priorities: Record<string, 0 | 1 | 2 | 3> | undefined
++  if (input.priorities !== undefined) {
++    if (typeof input.priorities !== 'object' || Array.isArray(input.priorities)) throw new Error('plugin governor priorities must be an object')
++    priorities = {}
++    for (const [id, priority] of Object.entries(input.priorities)) {
++      if (!known.has(id)) throw new Error(`plugin governor priorities references unknown entry ${JSON.stringify(id)}`)
++      if (!Number.isInteger(priority) || priority < 0 || priority > 3) throw new Error(`plugin governor priority for ${JSON.stringify(id)} must be P0 through P3`)
++      priorities[id] = priority as 0 | 1 | 2 | 3
++    }
++  }
++  if (whitelist !== undefined && deny !== undefined) {
++    const denied = new Set(deny)
++    const conflict = whitelist.find(id => denied.has(id))
++    if (conflict !== undefined) throw new Error(`plugin governor white-listed entry is also denied: ${JSON.stringify(conflict)}`)
++  }
++  let exclusive: string[][] | undefined
++  if (input.exclusive !== undefined) {
++    if (!Array.isArray(input.exclusive)) throw new Error('plugin governor exclusive must be an array')
++    exclusive = input.exclusive.map((group) => {
++      const members = values(group, 'exclusive') ?? []
++      if (members.length < 2) throw new Error('plugin governor exclusive groups must contain at least two entries')
++      return members
++    })
++  }
++  return {
++    ...allow === undefined ? {} : { allow },
++    ...whitelist === undefined ? {} : { whitelist },
++    ...deny === undefined ? {} : { deny },
++    ...priorities === undefined ? {} : { priorities },
++    ...exclusive === undefined ? {} : { exclusive },
++  }
+ }
+ 
+ export default PluginInventoryGateway
+diff --git a/packages/host/plugin-inventory/src/types.ts b/packages/host/plugin-inventory/src/types.ts
+index f5678fc..8170e80 100644
+--- a/packages/host/plugin-inventory/src/types.ts
++++ b/packages/host/plugin-inventory/src/types.ts
+@@ -12,11 +12,52 @@ export type PluginFiberPhase =
+   | 'unloading'
+   | null
+ 
++/** Serializable Profile-owned plugin-admission policy. */
++export interface PluginGovernorPolicyView {
++  readonly allow?: readonly string[]
++  /** Plugins in the White List remain enabled even if ordinary policy would disable them. */
++  readonly whitelist?: readonly string[]
++  readonly deny?: readonly string[]
++  /** User-maintained conflict priority by entry id. P0 wins over P3. */
++  readonly priorities?: Readonly<Record<string, 0 | 1 | 2 | 3>>
++  readonly exclusive?: readonly (readonly string[])[]
++}
++
++/** Full editable policy request; null clears the Profile policy. */
++export interface PluginGovernorSaveRequest {
++  readonly governor: PluginGovernorPolicyView | null
++}
++
++/** Current policy plus the known Loader entry ids it may safely reference. */
++export interface PluginGovernorSnapshot {
++  readonly governor: PluginGovernorPolicyView | null
++  readonly entries: readonly PluginInventoryEntry[]
++  /** The active Loader tree is unchanged; a supervised restart applies this policy. */
++  readonly restartRequired: true
++}
++
++/** One completed, supervisor-recorded policy trial safe to show in Settings. */
++export interface PluginGovernorTrial {
++  readonly id: string
++  readonly requestedAt: string
++  readonly completedAt: string
++  readonly result: 'applied' | 'rolled-back'
++  readonly reason: string
++}
++
++/** A staged restoration request, applied by the supervised restart path. */
++export interface PluginGovernorRestoreReceipt {
++  readonly transactionId: string
++  readonly restartRequired: true
++}
++
+ /** One non-group Loader entry exposed to trusted clients. */
+ export interface PluginInventoryEntry {
+   readonly entryId: PluginEntryId
+   /** Exact module specifier imported by the Loader entry. */
+   readonly moduleName: string
++  /** Effective governor priority: user setting when present, otherwise a safe default. */
++  readonly priority: 0 | 1 | 2 | 3
+   /** Effective Loader enablement, including disabled ancestor groups. */
+   readonly enabled: boolean
+   readonly fiberPhase: PluginFiberPhase
+diff --git a/packages/host/plugin-inventory/tests/inventory.spec.ts b/packages/host/plugin-inventory/tests/inventory.spec.ts
+index cd43c49..5c0afa1 100644
+--- a/packages/host/plugin-inventory/tests/inventory.spec.ts
++++ b/packages/host/plugin-inventory/tests/inventory.spec.ts
+@@ -19,27 +19,32 @@ const pendingPlugin: Plugin.Object = {
+ async function harness(): Promise<{
+   ctx: Context
+   inventory: PluginInventoryGateway
++  writes: Array<unknown>
+ }> {
+   const ctx = new Context()
+   contexts.push(ctx)
+   await ctx.plugin(Loader)
++  const writes: Array<unknown> = []
++  ctx.provide('profileGovernorControl', { read: () => undefined, write: (policy: unknown) => { writes.push(policy) }, stage: (policy: unknown) => { writes.push(policy); return 'test-transaction' }, history: () => [] })
+   ctx.loader.builtins.active = activePlugin
+   ctx.loader.builtins.pending = pendingPlugin
+   await ctx.plugin(PluginInventoryGateway)
+   const inventory = ctx.get('pluginInventory') as PluginInventoryGateway
+-  return { ctx, inventory }
++  return { ctx, inventory, writes }
+ }
+ 
+ describe('PluginInventoryGateway', () => {
+-  it('publishes one direct list method under the pluginInventory namespace', async () => {
++  it('publishes inventory and Profile-governor methods under the pluginInventory namespace', async () => {
+     const { inventory } = await harness()
+     expect(inventory.typertRemote).toMatchObject({
+       serviceKey: 'pluginInventory',
+       namespace: 'pluginInventory',
+     })
+-    expect(remoteMethods(inventory)).toEqual([
++    expect(remoteMethods(inventory)).toEqual(expect.arrayContaining([
+       { method: 'list', invocation: { kind: 'direct' } },
+-    ])
++      { method: 'governor', invocation: { kind: 'direct' } },
++      { method: 'saveGovernor', invocation: { kind: 'direct' } },
++    ]))
+   })
+ 
+   it('projects current non-group Loader entries without a second cache', async () => {
+@@ -58,18 +63,21 @@ describe('PluginInventoryGateway', () => {
+       {
+         entryId: activeId,
+         moduleName: 'cordis:active',
++        priority: 2,
+         enabled: true,
+         fiberPhase: 'active',
+       },
+       {
+         entryId: pendingId,
+         moduleName: 'cordis:pending',
++        priority: 2,
+         enabled: true,
+         fiberPhase: 'pending',
+       },
+       {
+         entryId: disabledId,
+         moduleName: 'cordis:not-installed',
++        priority: 2,
+         enabled: false,
+         fiberPhase: null,
+       },
+@@ -79,6 +87,7 @@ describe('PluginInventoryGateway', () => {
+     expect(inventory.list().entries.find(entry => entry.entryId === activeId)).toEqual({
+       entryId: activeId,
+       moduleName: 'cordis:active',
++      priority: 2,
+       enabled: false,
+       fiberPhase: null,
+     })
+@@ -86,4 +95,31 @@ describe('PluginInventoryGateway', () => {
+     await ctx.loader.remove(pendingId)
+     expect(inventory.list().entries.some(entry => entry.entryId === pendingId)).toBe(false)
+   })
++
++  it('validates and persists Profile admission rules without changing the live Loader tree', async () => {
++    const { ctx, inventory, writes } = await harness()
++    const activeId = await ctx.loader.create({ name: 'cordis:active' })
++    const pendingId = await ctx.loader.create({ name: 'cordis:pending' })
++
++    expect(inventory.governor()).toMatchObject({ governor: null, restartRequired: true })
++    expect(inventory.saveGovernor({ governor: {
++      deny: [activeId],
++      exclusive: [[activeId, pendingId]],
++    } })).toMatchObject({
++      governor: { deny: [activeId], exclusive: [[activeId, pendingId]] },
++      restartRequired: true,
++    })
++    expect(writes).toEqual([{ deny: [activeId], exclusive: [[activeId, pendingId]] }])
++    expect(inventory.list().entries.find(entry => entry.entryId === activeId)?.enabled).toBe(true)
++
++    expect(() => inventory.saveGovernor({ governor: { deny: ['missing'] } })).toThrow('unknown entry')
++    expect(() => inventory.saveGovernor({ governor: { exclusive: [[activeId]] } })).toThrow('at least two entries')
++    expect(() => inventory.saveGovernor({ governor: { exclusive: [[activeId, pendingId]] } })).toThrow('multiple enabled entries')
++    expect(() => inventory.saveGovernor({ governor: { whitelist: [activeId], deny: [activeId] } })).toThrow('white-listed entry is also denied')
++    inventory.saveGovernor({ governor: null })
++    expect(writes).toEqual([
++      { deny: [activeId], exclusive: [[activeId, pendingId]] },
++      undefined,
++    ])
++  })
+ })
+-- 
+2.39.1.windows.1
+
