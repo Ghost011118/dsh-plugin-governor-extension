@@ -11,6 +11,7 @@ English | [中文](README.zh.md)
 - 白名单始终优先，避免关键插件被普通策略关闭。
 - 不会根据插件名称猜测冲突；搜索提供商的选择仍交给 DSH 和模型。
 - P0–P3 会被保存为用户偏好，供未来具有明确冲突声明的插件参与裁决。
+- Runtime tool admission can deny named tools and enforce per-tool call and concurrency limits before a tool body executes.
 - 保存策略后，`dsh-autostart` 会重启候选版本并观察 30 秒；进程退出或本地 HTTP 健康检查失败，就恢复上一份可用策略并重启。
 - 在 **设置 → 插件 → 插件管理** 页面中直接维护启用状态、白名单和优先级。
 
@@ -27,6 +28,19 @@ English | [中文](README.zh.md)
 ## 健康检查边界
 
 30 秒试运行检查 DSH 进程和本地网页是否持续可用，并不发送真实 LLM 消息。真实消息可能消耗额度或调用外部工具，不能作为默认的无感探针。
+
+## Runtime gate configuration
+
+Add this to the existing `timeout-policy` Loader entry in your DSH patch. Omit
+the block to keep the existing behavior unchanged.
+
+```yaml
+config:
+  runtimeGate:
+    deny: ["dangerous_tool"]
+    maxCallsPerTool: 20
+    maxConcurrentPerTool: 4
+```
 
 ## 内容
 

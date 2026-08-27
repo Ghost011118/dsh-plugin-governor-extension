@@ -1,0 +1,129 @@
+From 4dc7cbb58dd3c80e1602dbf4e8eb68ce86ce1f7d Mon Sep 17 00:00:00 2001
+From: Lenovo <295635438@qq.com>
+Date: Thu, 27 Aug 2026 13:33:13 +0800
+Subject: [PATCH] feat(guard): add runtime tool call admission policy
+
+---
+ packages/guard/timeout-policy/src/index.ts    | 43 +++++++++++++++++--
+ .../tests/timeout-policy.spec.ts              | 23 +++++++++-
+ 2 files changed, 60 insertions(+), 6 deletions(-)
+
+diff --git a/packages/guard/timeout-policy/src/index.ts b/packages/guard/timeout-policy/src/index.ts
+index c79ae49..77dc52e 100644
+--- a/packages/guard/timeout-policy/src/index.ts
++++ b/packages/guard/timeout-policy/src/index.ts
+@@ -15,6 +15,19 @@ import type { Context } from '@deepseek-ai/cordis'
+ import { deadline, timeoutOf } from '@deepseek-ai/dsh-timeout'
+ import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+ 
++/** Runtime call-admission rules; all limits are per tool name. */
++export interface RuntimeGateConfig {
++  readonly allow?: readonly string[]
++  readonly deny?: readonly string[]
++  readonly maxCallsPerTool?: number
++  readonly maxConcurrentPerTool?: number
++}
++
++/** Timeout enforcement plus optional runtime call admission. */
++export interface Config {
++  readonly runtimeGate?: RuntimeGateConfig
++}
++
+ /**
+  * The code owned by this plugin, used BOTH as the internal {@link deadline}
+  * classification code AND as the structured error `code` on the replacement
+@@ -38,21 +51,43 @@ export const inject = ['tools']
+  * @param timeoutMs - the elapsed budget, rendered into the model-facing message.
+  * @returns the `isError` {@link ToolExecutionResult} with a `TOOL_TIMEOUT` error.
+  */
+-function toolTimeoutResult(timeoutMs: number): ToolExecutionResult {
+-  const message = `tool call timed out after ${timeoutMs}ms`
++function toolErrorResult(message: string, code: string, errorName = 'ToolPolicyError'): ToolExecutionResult {
+   return {
+     content: [{ type: 'text', text: `Error: ${message}` }],
+     isError: true,
+-    error: { message, info: { name: 'ToolTimeoutError', code: TOOL_TIMEOUT } },
++    error: { message, info: { name: errorName, code } },
+   }
+ }
+ 
++function toolTimeoutResult(timeoutMs: number): ToolExecutionResult {
++  return toolErrorResult(`tool call timed out after ${timeoutMs}ms`, TOOL_TIMEOUT, 'ToolTimeoutError')
++}
++
+ /**
+  * Register the timeout wrapper. It resolves the caller-visible tool definition,
+  * temporarily replaces `exec.signal`, delegates, restores the upstream signal,
+  * and replaces the result only when this wrapper's own timer fired.
+  */
+-export function apply(ctx: Context): void {
++export function apply(ctx: Context, config: Config = {}): void {
++  const gate = config.runtimeGate
++  const calls = new Map<string, number>()
++  const active = new Map<string, number>()
++  ctx.on('tools/execute', async (exec, next): Promise<ToolExecutionResult> => {
++    if (gate === undefined) return next()
++    if (gate.deny?.includes(exec.name) === true || (gate.allow !== undefined && !gate.allow.includes(exec.name))) {
++      return toolErrorResult(`tool "${exec.name}" is denied by runtime policy`, 'TOOL_DENIED')
++    }
++    const used = calls.get(exec.name) ?? 0
++    if (gate.maxCallsPerTool !== undefined && used >= gate.maxCallsPerTool) {
++      return toolErrorResult(`tool "${exec.name}" exceeded its call limit`, 'TOOL_CALL_LIMIT')
++    }
++    const running = active.get(exec.name) ?? 0
++    if (gate.maxConcurrentPerTool !== undefined && running >= gate.maxConcurrentPerTool) {
++      return toolErrorResult(`tool "${exec.name}" exceeded its concurrency limit`, 'TOOL_CONCURRENCY_LIMIT')
++    }
++    calls.set(exec.name, used + 1); active.set(exec.name, running + 1)
++    try { return await next() } finally { active.set(exec.name, running) }
++  })
+   ctx.on('tools/execute', async (exec, next): Promise<ToolExecutionResult> => {
+     const timeoutMs = ctx.tools.get(exec.name, exec.agent)?.timeoutMs
+     // A tool that declares no budget: no deadline, delegate unchanged.
+diff --git a/packages/guard/timeout-policy/tests/timeout-policy.spec.ts b/packages/guard/timeout-policy/tests/timeout-policy.spec.ts
+index 73c4783..8e551b9 100644
+--- a/packages/guard/timeout-policy/tests/timeout-policy.spec.ts
++++ b/packages/guard/timeout-policy/tests/timeout-policy.spec.ts
+@@ -18,11 +18,11 @@ import { TOOL_TIMEOUT } from '@deepseek-ai/dsh-tool-call-timeout-policy'
+ const testToolSignal = new AbortController().signal
+ 
+ /** Mount the registry + the zero-config timeout-policy enforcer. */
+-async function setup() {
++async function setup(config: timeoutPolicy.Config = {}) {
+   const ctx = new Context()
+   await ctx.plugin(SystemPrompt)
+   await ctx.plugin(ToolRuntime)
+-  await ctx.plugin(timeoutPolicy)
++  await ctx.plugin(timeoutPolicy, config)
+   return ctx
+ }
+ 
+@@ -81,6 +81,25 @@ describe('timeout-policy delegation (unconfigured / fast)', () => {
+   })
+ })
+ 
++describe('runtime tool admission gate', () => {
++  it('denies a named tool before its body runs', async () => {
++    const ctx = await setup({ runtimeGate: { deny: ['echo'] } })
++    let invoked = false
++    ctx.tools.register(defineContentToolFixture({ name: 'echo', description: 'd', parameters: {}, async execute() { invoked = true; return [] } }))
++    const result = await ctx.tools.execute({ signal: testToolSignal, callId: CallId('gate-deny'), name: 'echo', arguments: {} })
++    expect(result.error?.info?.code).toBe('TOOL_DENIED')
++    expect(invoked).toBe(false)
++  })
++
++  it('enforces the per-tool call budget', async () => {
++    const ctx = await setup({ runtimeGate: { maxCallsPerTool: 1 } })
++    ctx.tools.register(defineContentToolFixture({ name: 'once', description: 'd', parameters: {}, async execute() { return [] } }))
++    await ctx.tools.execute({ signal: testToolSignal, callId: CallId('gate-one'), name: 'once', arguments: {} })
++    const result = await ctx.tools.execute({ signal: testToolSignal, callId: CallId('gate-two'), name: 'once', arguments: {} })
++    expect(result.error?.info?.code).toBe('TOOL_CALL_LIMIT')
++  })
++})
++
+ describe('timeout-policy signal restoration', () => {
+   it('restores the caller signal for post-execute after wrapping', async () => {
+     const ctx = await setup()
+-- 
+2.39.1.windows.1
+
