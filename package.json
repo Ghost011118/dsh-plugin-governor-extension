@@ -5,8 +5,13 @@
   "license": "MIT",
   "type": "module",
   "main": "index.js",
+  "bin": {
+    "dsh-plugin-governor": "bin/dsh-plugin-governor.js"
+  },
   "files": [
     "index.js",
+    "policy.js",
+    "bin/",
     "cordis.patch.yml",
     "README.md",
     "README.zh.md",
